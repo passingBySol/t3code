@@ -19,6 +19,43 @@ enum Debug {
     }
   }
 
+  /// `T3_SCROLL_UP_AFTER` / `T3_SCROLL_DOWN_AFTER` (seconds, the second after
+  /// the first) send mouse-wheel events over the transcript, as a reader would.
+  /// `T3_SCROLL_PHASED=1` sends trackpad-style phased events instead.
+  @MainActor static func scriptedScroll() async {
+    for (key, delta) in [("T3_SCROLL_UP_AFTER", 120), ("T3_SCROLL_DOWN_AFTER", -400)] {
+      guard let delay = Double(environment[key] ?? "") else { return }
+      try? await Task.sleep(for: .seconds(delay))
+      guard let window = NSApplication.shared.windows.first(where: \.isVisible), let view = window.contentView else { return }
+      let point = CGPoint(x: view.bounds.width * 0.55, y: view.bounds.height * 0.5)
+      let phased = environment["T3_SCROLL_PHASED"] != nil
+      for step in 0..<12 {
+        guard let event = CGEvent(
+          scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(delta), wheel2: 0, wheel3: 0)
+        else { continue }
+        event.location = window.convertPoint(toScreen: point).flippedForCG
+        if phased {
+          let phase = step == 0 ? CGScrollPhase.began : step == 11 ? .ended : .changed
+          event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+        }
+        if let ns = NSEvent(cgEvent: event), let target = scrollView(in: view, at: point) { target.scrollWheel(with: ns) }
+        try? await Task.sleep(for: .milliseconds(16))
+      }
+      trace("scripted scroll \(key)")
+    }
+  }
+
+  /// The innermost scroll view under `point`, in `view`'s coordinates.
+  @MainActor private static func scrollView(in view: NSView, at point: CGPoint) -> NSScrollView? {
+    for sub in view.subviews.reversed() {
+      let local = sub.convert(point, from: view)
+      guard sub.bounds.contains(local), !sub.isHidden else { continue }
+      if let inner = scrollView(in: sub, at: local) { return inner }
+      if let scroll = sub as? NSScrollView { return scroll }
+    }
+    return nil
+  }
+
   /// Logs window visibility so measurement runs can prove the window was on screen.
   @MainActor static func traceOcclusion() {
     guard tracing else { return }
@@ -41,7 +78,15 @@ enum Debug {
   /// Renders the key window into a PNG after `delay`, without screen-recording access.
   @MainActor static func scheduleSnapshot() {
     guard let path = environment["T3_SNAPSHOT_PATH"] else { return }
-    let delay = Double(environment["T3_SNAPSHOT_DELAY"] ?? "6") ?? 6
+    // A comma list of delays writes one snapshot per delay, suffixed -1, -2, …
+    let delays = (environment["T3_SNAPSHOT_DELAY"] ?? "6").split(separator: ",").compactMap { Double($0) }
+    for (index, delay) in delays.enumerated() {
+      let path = delays.count == 1 ? path : path.replacingOccurrences(of: ".png", with: "-\(index + 1).png")
+      snapshot(to: path, after: delay)
+    }
+  }
+
+  @MainActor private static func snapshot(to path: String, after delay: Double) {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
       guard let view = NSApplication.shared.windows.first(where: \.isVisible)?.contentView?.superview,
         let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
@@ -51,4 +96,9 @@ enum Debug {
       trace("snapshot written to \(path)")
     }
   }
+}
+
+extension CGPoint {
+  /// AppKit screen points (origin bottom-left) to CoreGraphics global ones (origin top-left).
+  var flippedForCG: CGPoint { CGPoint(x: x, y: (NSScreen.screens.first?.frame.height ?? 0) - y) }
 }

@@ -1270,7 +1270,8 @@ final class ThreadModel {
   }
 
   private func update() {
-    visible = NSApplication.shared.occlusionState.contains(.visible)
+    // `T3_ALWAYS_VISIBLE` keeps rendering for scripted runs behind other windows.
+    visible = NSApplication.shared.occlusionState.contains(.visible) || Debug.environment["T3_ALWAYS_VISIBLE"] != nil
     Debug.trace("app \(visible ? "visible" : "occluded")")
     guard visible else { return }
     let flush = pending

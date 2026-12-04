@@ -26,6 +26,7 @@ struct ThreadView: View {
   /// Follow streamed growth only while the reader is at the bottom, so scrolling
   /// up to read earlier output is never yanked back down.
   @State private var atBottom = true
+  @State private var scrollPhase = ScrollPhase.idle
   @State private var diffTarget: DiffTarget?
   @State private var restoring: (checkpointId: String, files: Bool)?
   /// Folded turns the reader opened. Closed folds never build their rows.
@@ -95,10 +96,6 @@ struct ThreadView: View {
           guard previous != nil, let last else { return }
           DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) }
         }
-        .onChange(of: model.rows.last?.revision) {
-          guard atBottom, let last = model.timeline.last?.id else { return }
-          DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) }
-        }
         .onChange(of: found.entryId) { _, entry in
           guard let entry else { return }
           let folded = model.timeline.first { $0.fold?.hidden.contains { $0.id == entry } == true }
@@ -107,11 +104,25 @@ struct ThreadView: View {
           window = max(window, model.timeline.count - position)
           DispatchQueue.main.async { proxy.scrollTo(entry, anchor: .center) }
         }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-          geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 48
-        } action: { _, isAtBottom in
-          atBottom = isAtBottom
+        .onScrollPhaseChange { _, phase in scrollPhase = phase }
+        // Only the reader's own scrolling stops following. Streamed growth and
+        // the lazy stack re-estimating row heights also move the bottom edge
+        // out of view; while following, those scroll back down.
+        .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+          ScrollMetrics(
+            height: geometry.contentSize.height, maxY: geometry.visibleRect.maxY,
+            atBottom: geometry.visibleRect.maxY >= geometry.contentSize.height - 48)
+        } action: { _, new in
+          Debug.trace("scroll height \(Int(new.height)) maxY \(Int(new.maxY)) atBottom \(new.atBottom) following \(atBottom) phase \(scrollPhase)")
+          if new.atBottom {
+            atBottom = true
+          } else if scrollPhase == .interacting || scrollPhase == .decelerating {
+            atBottom = false
+          } else if atBottom {
+            if let last = model.timeline.last?.id { proxy.scrollTo(last, anchor: .bottom) }
+          }
         }
+        .task { await Debug.scriptedScroll() }
       }
       .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
       .overlay(alignment: .topTrailing) {
@@ -286,6 +297,12 @@ struct ThreadView: View {
       RowView(row: row)
     }
   }
+}
+
+struct ScrollMetrics: Equatable {
+  let height: CGFloat
+  let maxY: CGFloat
+  let atBottom: Bool
 }
 
 /// The web header has no glass capsules around its breadcrumb and toggles.
