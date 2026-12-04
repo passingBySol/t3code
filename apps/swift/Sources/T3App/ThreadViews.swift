@@ -32,6 +32,8 @@ struct ThreadView: View {
   /// Folded turns the reader opened. Closed folds never build their rows.
   @State private var expanded: Set<String> = []
   @State private var width: CGFloat = 0
+  /// The one transcript row whose text is selectable: the last one hovered.
+  @State private var selectableRow: String?
 
   static let page = Int(ProcessInfo.processInfo.environment["T3_WINDOW"] ?? "") ?? 60
 
@@ -86,6 +88,8 @@ struct ThreadView: View {
                 .id(item.id)
               } else if let row = item.row {
                 rowView(row).id(row.id)
+                  .environment(\.transcriptSelectable, selectableRow == row.id)
+                  .onHover { if $0, selectableRow != row.id { selectableRow = row.id } }
               }
             }
             if model.running { WorkingRow(startedAt: model.runStartedAt).id(WorkingRow.id) }
@@ -547,7 +551,7 @@ struct RowView: View {
               .font(.scaled(14))
               .lineSpacing(Zoom.px(5))
               .foregroundStyle(Theme.foreground)
-              .textSelection(.enabled)
+              .selectableInTranscript()
               .padding(Zoom.px(12))
               .background(Theme.accent, in: RoundedRectangle(cornerRadius: Zoom.px(16)))
               .frame(maxWidth: Theme.chatContentMaxWidth * 0.8, alignment: .trailing)
@@ -567,11 +571,11 @@ struct RowView: View {
       }
       .foregroundStyle(Theme.mutedForeground)
     case .error:
-      Text(row.body).font(Theme.Text.base).foregroundStyle(Theme.error).textSelection(.enabled)
+      Text(row.body).font(Theme.Text.base).foregroundStyle(Theme.error).selectableInTranscript()
     case .todo:
       VStack(alignment: .leading, spacing: Zoom.px(4)) {
         Text(row.title).font(.scaled(13, weight: .medium))
-        Text(row.body).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.8)).textSelection(.enabled)
+        Text(row.body).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.8)).selectableInTranscript()
       }
       .padding(Zoom.px(10))
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -673,7 +677,7 @@ struct CommandRowView: View {
           Text(output.isEmpty ? (running ? "Waiting for output…" : "No output") : output)
             .font(.scaled(11, design: .monospaced))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
+            .selectableInTranscript()
             .padding(Zoom.px(8))
         }
         .defaultScrollAnchor(.bottom)

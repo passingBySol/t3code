@@ -25,6 +25,7 @@ struct T3App: App {
     Debug.scheduleZoom()
     SmoothWheelScroller.shared.install()
     Debug.scheduleWheel()
+    Debug.scheduleViewCensus()
     Debug.scheduleInput()
   }
 

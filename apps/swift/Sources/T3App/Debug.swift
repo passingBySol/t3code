@@ -22,6 +22,8 @@ enum Debug {
   /// `T3_SCROLL_UP_AFTER` / `T3_SCROLL_DOWN_AFTER` (seconds, the second after
   /// the first) send mouse-wheel events over the transcript, as a reader would.
   /// `T3_SCROLL_PHASED=1` sends trackpad-style phased events instead.
+  @MainActor private static var frameCosts: [Double] = []
+
   @MainActor static func scriptedScroll() async {
     for (key, delta) in [("T3_SCROLL_UP_AFTER", 120), ("T3_SCROLL_DOWN_AFTER", -400)] {
       guard let delay = Double(environment[key] ?? "") else { return }
@@ -41,10 +43,36 @@ enum Debug {
           let phase = step == 0 ? CGScrollPhase.began : step == steps - 1 ? .ended : .changed
           event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
         }
-        if let ns = NSEvent(cgEvent: event), let target = scrollView(in: view, at: point) { target.scrollWheel(with: ns) }
-        try? await Task.sleep(for: .milliseconds(16))
+        if let ns = NSEvent(cgEvent: event), let target = scrollView(in: view, at: point) {
+          let start = CACurrentMediaTime()
+          target.scrollWheel(with: ns)
+          CATransaction.flush()
+          frameCosts.append((CACurrentMediaTime() - start) * 1000)
+        }
+        try? await Task.sleep(for: .milliseconds(8))
       }
+      let sorted = frameCosts.sorted()
+      if !sorted.isEmpty {
+        trace(String(format: "scripted scroll %@ frames %d median %.2fms p90 %.2fms max %.2fms", key, sorted.count,
+          sorted[sorted.count / 2], sorted[sorted.count * 9 / 10], sorted.last!))
+      }
+      frameCosts = []
       trace("scripted scroll \(key)")
+    }
+  }
+
+  /// `T3_VIEW_CENSUS_AFTER=N` logs the window's AppKit view classes by count.
+  @MainActor static func scheduleViewCensus() {
+    guard let delay = Double(environment["T3_VIEW_CENSUS_AFTER"] ?? "") else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+      var counts: [String: Int] = [:]
+      var queue = NSApplication.shared.windows.compactMap(\.contentView?.superview)
+      while !queue.isEmpty {
+        let view = queue.removeFirst()
+        counts[String(describing: type(of: view)), default: 0] += 1
+        queue += view.subviews
+      }
+      for (name, count) in counts.sorted(by: { $0.value > $1.value }).prefix(25) { trace("census \(count) \(name)") }
     }
   }
 

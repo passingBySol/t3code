@@ -85,8 +85,27 @@ struct MarkdownView: View {
     .font(font)
     .lineSpacing(Zoom.px(5))
     .foregroundStyle(Theme.foreground.opacity(0.8))
-    .textSelection(.enabled)
+    .selectableInTranscript()
   }
 
   static func inline(_ text: String) -> AttributedString { MarkdownCache.inline(text) }
+}
+
+
+extension EnvironmentValues {
+  /// Each selectable text is a native overlay view, and with the window in
+  /// front AppKit re-walks all of them on every scrolled frame. The transcript
+  /// turns selection on only for the row under the pointer.
+  @Entry var transcriptSelectable = true
+}
+
+private struct SelectableInTranscript: ViewModifier {
+  @Environment(\.transcriptSelectable) private var selectable
+  func body(content: Content) -> some View {
+    if selectable { content.textSelection(.enabled) } else { content }
+  }
+}
+
+extension View {
+  func selectableInTranscript() -> some View { modifier(SelectableInTranscript()) }
 }
