@@ -76,22 +76,6 @@ enum Debug {
     }
   }
 
-  /// Experiment: `T3_UNMOVABLE=1` marks windows non-movable.
-  @MainActor static func scheduleUnmovable() {
-    guard environment["T3_UNMOVABLE"] != nil else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-      for window in NSApplication.shared.windows where window.isVisible { window.isMovable = false }
-    }
-  }
-
-  /// Experiment: `T3_NO_FULLSIZE=1` drops the full-size content view style.
-  @MainActor static func scheduleNoFullSize() {
-    guard environment["T3_NO_FULLSIZE"] != nil else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-      for window in NSApplication.shared.windows where window.isVisible { window.styleMask.remove(.fullSizeContentView) }
-    }
-  }
-
   /// `T3_WHEEL_AFTER=N` queues five mouse-wheel notches (line deltas, scrolling
   /// up) over the transcript after N seconds, through the app's event queue.
   @MainActor static func scheduleWheel() {

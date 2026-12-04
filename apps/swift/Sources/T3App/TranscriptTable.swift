@@ -347,6 +347,10 @@ private struct SizeKey: Equatable {
 
 /// Hosted rows take clicks themselves; a plain table would refuse to let them
 /// become first responder, which breaks text selection.
+/// Responsive scrolling is off: AppKit's own deceleration feels heavier than
+/// the system's momentum events, which Chromium follows and users compare to.
+/// The main thread is idle while scrolling, so per-event updates stay smooth.
 private final class TranscriptTableView: NSTableView {
+  override class var isCompatibleWithResponsiveScrolling: Bool { false }
   override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
 }
