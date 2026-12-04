@@ -25,6 +25,7 @@ struct ComposerView: View {
   @State private var rejected: String?
   @State private var suggestions: [ComposerSuggestion] = []
   @State private var pasteMonitor: Any?
+  @State private var windowAnchor = WindowAnchor()
   @Environment(\.colorScheme) private var colorScheme
   @FocusState private var focused: Bool
   @State private var selected = 0
@@ -125,10 +126,14 @@ struct ComposerView: View {
     .shortcutAnchor("composer")
     .shortcutHandlers(handlers)
     .task(id: draft) { await updateSuggestions() }
+    .background(windowAnchor)
     .onAppear {
+      guard pasteMonitor == nil else { return }
+      // Only this composer's own focused field: other text fields and other windows paste normally.
       pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-        guard event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "v",
-          NSApp.keyWindow?.firstResponder is NSTextView, pasteAttachments()
+        guard focused, event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "v",
+          let window = event.window, window === windowAnchor.window, window.firstResponder is NSTextView,
+          pasteAttachments()
         else { return event }
         return nil
       }
