@@ -44,6 +44,9 @@ struct ThreadView: View {
     }
   }
 
+  /// The transcript's last row: the working row while a run is active.
+  private var bottomId: String? { model.running ? WorkingRow.id : model.timeline.last?.id }
+
   /// The details card floats over the transcript's right edge, as on the web;
   /// when the window is too narrow for both, the lane shifts left to clear it.
   private var detailsInset: CGFloat {
@@ -79,7 +82,7 @@ struct ThreadView: View {
                 rowView(row).id(row.id)
               }
             }
-            if model.running { WorkingRow(startedAt: model.runStartedAt) }
+            if model.running { WorkingRow(startedAt: model.runStartedAt).id(WorkingRow.id) }
           }
           .frame(maxWidth: Theme.chatContentMaxWidth)
           .padding(.horizontal, Zoom.px(24))
@@ -95,7 +98,7 @@ struct ThreadView: View {
         // Scroll after layout: the new rows have no frames during this update.
         .onChange(of: model.timeline.last?.id) { previous, last in
           guard previous != nil, let last else { return }
-          DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) }
+          DispatchQueue.main.async { proxy.scrollTo(bottomId ?? last, anchor: .bottom) }
         }
         .onChange(of: found.entryId) { _, entry in
           guard let entry else { return }
@@ -108,7 +111,7 @@ struct ThreadView: View {
         // Also scrolls after the first load: the lazy stack can report the
         // bottom from estimated heights while it has not built those rows.
         .onChange(of: model.rows.last?.revision) {
-          guard atBottom, let last = model.timeline.last?.id else { return }
+          guard atBottom, let last = bottomId else { return }
           DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) }
         }
         .onScrollPhaseChange { _, phase in scrollPhase = phase }
@@ -126,7 +129,7 @@ struct ThreadView: View {
           } else if scrollPhase == .interacting || scrollPhase == .decelerating {
             atBottom = false
           } else if atBottom {
-            if let last = model.timeline.last?.id { proxy.scrollTo(last, anchor: .bottom) }
+            if let last = bottomId { proxy.scrollTo(last, anchor: .bottom) }
           }
         }
         .task { await Debug.scriptedScroll() }
