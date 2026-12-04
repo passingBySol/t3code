@@ -111,7 +111,7 @@ enum Debug {
     guard let delay = Double(environment["T3_ZOOM_AFTER"] ?? "") else { return }
     // `T3_ZOOM_COUNT` repeats the key half a second apart, like a user stepping.
     for step in 0..<(Int(environment["T3_ZOOM_COUNT"] ?? "") ?? 1) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay + Double(step) * 0.5) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay + Double(step) * (Double(environment["T3_ZOOM_GAP"] ?? "") ?? 0.5)) {
       let key = environment["T3_ZOOM_KEY"] ?? "="
       guard let event = NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
