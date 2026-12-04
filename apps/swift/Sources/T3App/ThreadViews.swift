@@ -48,7 +48,7 @@ struct ThreadView: View {
   /// when the window is too narrow for both, the lane shifts left to clear it.
   private var detailsInset: CGFloat {
     guard showingDetails else { return 0 }
-    return max(0, ThreadDetailsPanel.width + 24 - (width - Theme.chatContentMaxWidth) / 2)
+    return max(0, ThreadDetailsPanel.width + Zoom.px(24) - (width - Theme.chatContentMaxWidth) / 2)
   }
 
   var body: some View {
@@ -56,7 +56,7 @@ struct ThreadView: View {
       if finding { findBar }
       ScrollViewReader { proxy in
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 16) {
+          LazyVStack(alignment: .leading, spacing: Zoom.px(16)) {
             if model.timeline.count > window || model.hasMoreHistory {
               ProgressView().controlSize(.small).frame(maxWidth: .infinity)
                 .onAppear {
@@ -81,8 +81,8 @@ struct ThreadView: View {
             }
           }
           .frame(maxWidth: Theme.chatContentMaxWidth)
-          .padding(.horizontal, 24)
-          .padding(.vertical, 20)
+          .padding(.horizontal, Zoom.px(24))
+          .padding(.vertical, Zoom.px(20))
           .frame(maxWidth: .infinity)
           .padding(.trailing, detailsInset)
         }
@@ -103,6 +103,12 @@ struct ThreadView: View {
           guard let position = model.timeline.firstIndex(where: { $0.id == (folded?.id ?? entry) }) else { return }
           window = max(window, model.timeline.count - position)
           DispatchQueue.main.async { proxy.scrollTo(entry, anchor: .center) }
+        }
+        // Also scrolls after the first load: the lazy stack can report the
+        // bottom from estimated heights while it has not built those rows.
+        .onChange(of: model.rows.last?.revision) {
+          guard atBottom, let last = model.timeline.last?.id else { return }
+          DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) }
         }
         .onScrollPhaseChange { _, phase in scrollPhase = phase }
         // Only the reader's own scrolling stops following. Streamed growth and
@@ -131,10 +137,10 @@ struct ThreadView: View {
             thread: model, context: context, sourceControl: sourceControl, openThread: openThread,
             openChanges: { diffTarget = DiffTarget(checkpointId: nil, title: "All changes in this thread") }
           )
-          .padding(12)
+          .padding(Zoom.px(12))
         }
       }
-      VStack(spacing: 8) {
+      VStack(spacing: Zoom.px(8)) {
         if let error = model.error {
           Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).lineLimit(3)
         }
@@ -177,21 +183,21 @@ struct ThreadView: View {
     }
     .toolbar {
       ToolbarItem(placement: .navigation) {
-        HStack(spacing: 10) {
+        HStack(spacing: Zoom.px(10)) {
           if !context.projectTitle.isEmpty {
             Text(context.projectTitle).foregroundStyle(Theme.mutedForeground)
             Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
           }
           Text(model.deleted ? "Deleted thread" : model.title).fontWeight(.medium).foregroundStyle(Theme.foreground)
         }
-        .font(.system(size: 14))
+        .font(.scaled(14))
         .lineLimit(1)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Zoom.px(8))
       }
       .sharedBackgroundHidden()
       ToolbarSpacerIfAvailable()
       ToolbarItem(placement: .primaryAction) {
-        HStack(spacing: 4) {
+        HStack(spacing: Zoom.px(4)) {
           PanelToggle(icon: "list.bullet.rectangle", on: showingDetails) { showingDetails.toggle() }
             .help("Toggle thread details")
           PanelToggle(icon: "rectangle.bottomthird.inset.filled", on: shell != nil) {
@@ -234,13 +240,13 @@ struct ThreadView: View {
   }
 
   private var findBar: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: Zoom.px(6)) {
       Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
       TextField("Find in thread", text: $findQuery)
         .textFieldStyle(.roundedBorder)
         .onSubmit { Task { found = await model.find(findQuery, index: found.entryId == nil ? 0 : found.index + 1) } }
       Text(found.total == 0 ? (findQuery.isEmpty ? "" : "No matches") : "\(found.index + 1) of \(found.total)")
-        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        .font(.ui(.caption)).foregroundStyle(.secondary).monospacedDigit()
       Button { Task { found = await model.find(findQuery, index: max(0, found.index - 1)) } } label: { Image(systemName: "chevron.up") }
         .disabled(found.total == 0)
       Button { Task { found = await model.find(findQuery, index: (found.index + 1) % max(found.total, 1)) } } label: { Image(systemName: "chevron.down") }
@@ -252,7 +258,7 @@ struct ThreadView: View {
       .keyboardShortcut(.cancelAction)
     }
     .buttonStyle(.borderless)
-    .padding(8)
+    .padding(Zoom.px(8))
     .background(.bar)
     .task(id: findQuery) {
       try? await Task.sleep(for: .milliseconds(250))
@@ -329,20 +335,20 @@ struct TurnFoldRow: View {
   var body: some View {
     HStack {
       Button(action: toggle) {
-        HStack(spacing: 4) {
+        HStack(spacing: Zoom.px(4)) {
           Text(label).monospacedDigit()
-          Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
+          Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.scaled(10, weight: .semibold))
         }
-        .font(.system(size: 14))
+        .font(.scaled(14))
         .foregroundStyle(hovering ? Theme.foreground : Theme.mutedForeground)
-        .padding(.horizontal, 4)
+        .padding(.horizontal, Zoom.px(4))
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .onHover { hovering = $0 }
       Spacer()
     }
-    .padding(.top, 4).padding(.bottom, 8)
+    .padding(.top, Zoom.px(4)).padding(.bottom, Zoom.px(8))
     .overlay(alignment: .bottom) { Rectangle().fill(Theme.border.opacity(0.6)).frame(height: 1) }
   }
 }
@@ -357,10 +363,10 @@ struct PanelToggle: View {
   var body: some View {
     Button(action: action) {
       Image(systemName: icon)
-        .font(.system(size: 14))
+        .font(.scaled(14))
         .foregroundStyle(on ? Theme.foreground : Theme.mutedForeground)
-        .frame(width: 28, height: 28)
-        .background(on || hovering ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .frame(width: Zoom.px(28), height: Zoom.px(28))
+        .background(on || hovering ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: Zoom.px(6)))
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -384,7 +390,7 @@ struct DiffView: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Text(target.title).font(.headline)
+        Text(target.title).font(.ui(.headline))
         if let files {
           Text("\(files.count) file\(files.count == 1 ? "" : "s") · +\(files.reduce(0) { $0 + $1.additions }) −\(files.reduce(0) { $0 + $1.deletions })")
             .foregroundStyle(.secondary)
@@ -402,7 +408,7 @@ struct DiffView: View {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
-    .frame(minWidth: 760, minHeight: 520)
+    .frame(minWidth: Zoom.px(760), minHeight: Zoom.px(520))
     .task {
       do {
         files = DiffFile.parse(try await thread.diff(checkpointId: target.checkpointId))
@@ -428,12 +434,12 @@ struct DiffFilesView: View {
               ForEach(file.lines) { line in DiffLineView(line: line) }
             } header: {
               HStack {
-                Text(file.path).font(.callout.monospaced().bold())
+                Text(file.path).font(.ui(.callout).monospaced().bold())
                 Text("+\(file.additions)").foregroundStyle(.green)
                 Text("−\(file.deletions)").foregroundStyle(.red)
                 Spacer()
               }
-              .padding(.horizontal, 12).padding(.vertical, 6)
+              .padding(.horizontal, Zoom.px(12)).padding(.vertical, Zoom.px(6))
               .background(.bar)
             }
           }
@@ -448,9 +454,9 @@ struct DiffLineView: View {
 
   var body: some View {
     Text(line.text.isEmpty ? " " : line.text)
-      .font(.system(size: 12, design: .monospaced))
+      .font(.scaled(12, design: .monospaced))
       .foregroundStyle(line.kind == .hunk ? Color.blue : Color.primary)
-      .padding(.horizontal, 12)
+      .padding(.horizontal, Zoom.px(12))
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(background)
       .textSelection(.enabled)
@@ -475,7 +481,7 @@ struct DraftView: View {
       ContentUnavailableView(
         "New thread", systemImage: "square.and.pencil",
         description: Text("in \(model.project(projectId)?["title"]?.string ?? "project")"))
-      HStack(spacing: 10) {
+      HStack(spacing: Zoom.px(10)) {
         Picker("Workspace", selection: $model.draftUsesWorktree) {
           Text("Project folder").tag(false)
           Text("New worktree").tag(true)
@@ -492,8 +498,8 @@ struct DraftView: View {
         Spacer()
       }
       .controlSize(.small)
-      .padding(.horizontal, 12)
-      .padding(.bottom, 8)
+      .padding(.horizontal, Zoom.px(12))
+      .padding(.bottom, Zoom.px(8))
       Divider()
       ComposerView(
         settings: model.draftSettings, providers: model.providers, running: false,
@@ -515,10 +521,10 @@ struct RowView: View {
     switch row.kind {
     case .user:
       // The web's user bubble: right-aligned, at most 80% of the lane, rounded-2xl on the message surface.
-      VStack(alignment: .trailing, spacing: 6) {
+      VStack(alignment: .trailing, spacing: Zoom.px(6)) {
         if !row.attachments.isEmpty {
-          HStack(spacing: 6) {
-            Spacer(minLength: 80)
+          HStack(spacing: Zoom.px(6)) {
+            Spacer(minLength: Zoom.px(80))
             ForEach(row.attachments) { AttachmentThumb(attachment: $0) }
           }
         }
@@ -526,12 +532,12 @@ struct RowView: View {
           HStack {
             Spacer(minLength: 0)
             Text(row.body)
-              .font(.system(size: 14))
-              .lineSpacing(5)
+              .font(.scaled(14))
+              .lineSpacing(Zoom.px(5))
               .foregroundStyle(Theme.foreground)
               .textSelection(.enabled)
-              .padding(12)
-              .background(Theme.accent, in: RoundedRectangle(cornerRadius: 16))
+              .padding(Zoom.px(12))
+              .background(Theme.accent, in: RoundedRectangle(cornerRadius: Zoom.px(16)))
               .frame(maxWidth: Theme.chatContentMaxWidth * 0.8, alignment: .trailing)
           }
         }
@@ -551,11 +557,11 @@ struct RowView: View {
     case .error:
       Text(row.body).font(Theme.Text.base).foregroundStyle(Theme.error).textSelection(.enabled)
     case .todo:
-      VStack(alignment: .leading, spacing: 4) {
-        Text(row.title).font(.system(size: 13, weight: .medium))
+      VStack(alignment: .leading, spacing: Zoom.px(4)) {
+        Text(row.title).font(.scaled(13, weight: .medium))
         Text(row.body).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.8)).textSelection(.enabled)
       }
-      .padding(10)
+      .padding(Zoom.px(10))
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(Theme.muted, in: RoundedRectangle(cornerRadius: Theme.radius))
       .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.border))
@@ -575,7 +581,7 @@ struct ArchivedThreadsView: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Text("Archived threads").font(.headline)
+        Text("Archived threads").font(.ui(.headline))
         Spacer()
         Button("Done", action: close).keyboardShortcut(.cancelAction)
       }
@@ -609,7 +615,7 @@ struct ArchivedThreadsView: View {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
-    .frame(minWidth: 520, minHeight: 420)
+    .frame(minWidth: Zoom.px(520), minHeight: Zoom.px(420))
     .task { await model.loadArchived() }
     .confirmationDialog(
       "Delete “\(deleting?.title ?? "")”?",
@@ -633,12 +639,12 @@ struct CommandRowView: View {
   @State private var failed: String?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
+    VStack(alignment: .leading, spacing: Zoom.px(4)) {
       Button {
         expanded.toggle()
       } label: {
-        HStack(spacing: 4) {
-          Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+        HStack(spacing: Zoom.px(4)) {
+          Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.scaled(9, weight: .semibold))
           Text(row.title).font(Theme.Text.mono).lineLimit(expanded ? nil : 2)
         }
         .foregroundStyle(Theme.mutedForeground)
@@ -647,15 +653,15 @@ struct CommandRowView: View {
       if expanded {
         ScrollView {
           Text(output.isEmpty ? (running ? "Waiting for output…" : "No output") : output)
-            .font(.system(size: 11, design: .monospaced))
+            .font(.scaled(11, design: .monospaced))
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
-            .padding(8)
+            .padding(Zoom.px(8))
         }
         .defaultScrollAnchor(.bottom)
-        .frame(maxHeight: 260)
-        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
-        if let failed { Text(failed).font(.caption).foregroundStyle(.red) }
+        .frame(maxHeight: Zoom.px(260))
+        .background(Theme.accent, in: RoundedRectangle(cornerRadius: Zoom.px(8)))
+        if let failed { Text(failed).font(.ui(.caption)).foregroundStyle(.red) }
       }
     }
     .task(id: expanded) {
@@ -679,19 +685,19 @@ struct SubagentRowView: View {
   let open: (String) -> Void
 
   var body: some View {
-    HStack(alignment: .top, spacing: 8) {
+    HStack(alignment: .top, spacing: Zoom.px(8)) {
       Image(systemName: "arrow.triangle.branch").foregroundStyle(.purple)
       VStack(alignment: .leading, spacing: 2) {
-        Text(row.title).font(.callout).lineLimit(3)
-        if !row.body.isEmpty { Text(row.body).font(.caption).foregroundStyle(.secondary).lineLimit(4) }
+        Text(row.title).font(.ui(.callout)).lineLimit(3)
+        if !row.body.isEmpty { Text(row.body).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(4) }
       }
       Spacer()
       if let child = row.childThreadId {
         Button("Open") { open(child) }.buttonStyle(.borderless)
       }
     }
-    .padding(8)
-    .background(.purple.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+    .padding(Zoom.px(8))
+    .background(.purple.opacity(0.06), in: RoundedRectangle(cornerRadius: Zoom.px(6)))
   }
 }
 
@@ -701,8 +707,8 @@ struct PlanRowView: View {
   let inNewThread: () -> Void
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Label("Proposed plan", systemImage: "list.bullet.clipboard").font(.subheadline.bold())
+    VStack(alignment: .leading, spacing: Zoom.px(8)) {
+      Label("Proposed plan", systemImage: "list.bullet.clipboard").font(.ui(.subheadline).bold())
       MarkdownView(text: row.body)
       if !row.streaming {
         HStack {
@@ -712,8 +718,8 @@ struct PlanRowView: View {
         .controlSize(.small)
       }
     }
-    .padding(10)
-    .background(.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+    .padding(Zoom.px(10))
+    .background(.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: Zoom.px(8)))
   }
 }
 
@@ -724,15 +730,15 @@ struct SideQuestionsView: View {
   @State private var replyingTo: String?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Side questions").font(.headline)
+    VStack(alignment: .leading, spacing: Zoom.px(8)) {
+      Text("Side questions").font(.ui(.headline))
       ScrollView {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Zoom.px(10)) {
           if thread.sideThreads.isEmpty {
             Text("Ask something about this thread without interrupting it.").foregroundStyle(.secondary)
           }
           ForEach(thread.sideThreads, id: \.id) { side in
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Zoom.px(4)) {
               ForEach(Array(side.messages.enumerated()), id: \.offset) { _, message in
                 if message.role == "user" {
                   Text(message.text).bold()
@@ -744,10 +750,10 @@ struct SideQuestionsView: View {
                 Button("Follow up") { replyingTo = side.id }
                 Button("Delete", role: .destructive) { Task { await thread.deleteSide(side.id) } }
               }
-              .buttonStyle(.borderless).font(.caption)
+              .buttonStyle(.borderless).font(.ui(.caption))
             }
-            .padding(8)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+            .padding(Zoom.px(8))
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: Zoom.px(6)))
           }
         }
       }
@@ -758,8 +764,8 @@ struct SideQuestionsView: View {
         Button("Ask", action: ask).disabled(question.trimmingCharacters(in: .whitespaces).isEmpty)
       }
     }
-    .padding(12)
-    .frame(width: 440, height: 420)
+    .padding(Zoom.px(12))
+    .frame(width: Zoom.px(440), height: Zoom.px(420))
   }
 
   private func ask() {

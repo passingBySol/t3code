@@ -50,40 +50,40 @@ import T3Core
 /// 0.65rem between blocks, semibold headings at 1.25/1.125/1rem.
 struct MarkdownView: View {
   let text: String
-  var font = Font.system(size: 14)
+  var font = Font.scaled(14)
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: Zoom.px(10)) {
       ForEach(Array(MarkdownCache.blocks(text).enumerated()), id: \.offset) { _, block in
         switch block {
         case .heading(let level, let text):
           Text(Self.inline(text))
-            .font(.system(size: level == 1 ? 20 : level == 2 ? 18 : level == 3 ? 16 : 14, weight: .semibold))
+            .font(.scaled(level == 1 ? 20 : level == 2 ? 18 : level == 3 ? 16 : 14, weight: .semibold))
             .foregroundStyle(Theme.foreground)
-            .padding(.top, 6)
+            .padding(.top, Zoom.px(6))
         case .paragraph(let text):
           Text(Self.inline(text))
         case .listItem(let marker, let indent, let text):
           HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(indent > 0 && marker == "•" ? "◦" : marker).frame(width: 20, alignment: .leading)
+            Text(indent > 0 && marker == "•" ? "◦" : marker).frame(width: Zoom.px(20), alignment: .leading)
             Text(Self.inline(text))
           }
           .padding(.leading, CGFloat(indent) * 20)
         case .quote(let text):
           Text(Self.inline(text)).foregroundStyle(Theme.mutedForeground)
-            .padding(.leading, 12)
+            .padding(.leading, Zoom.px(12))
             .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 2) }
         case .code(let text):
-          Text(text).font(Theme.Text.mono).lineSpacing(3)
-            .padding(.horizontal, 12).padding(.vertical, 10)
+          Text(text).font(Theme.Text.mono).lineSpacing(Zoom.px(3))
+            .padding(.horizontal, Zoom.px(12)).padding(.vertical, Zoom.px(10))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border.opacity(0.7)))
+            .background(Theme.accent, in: RoundedRectangle(cornerRadius: Zoom.px(8)))
+            .overlay(RoundedRectangle(cornerRadius: Zoom.px(8)).strokeBorder(Theme.border.opacity(0.7)))
         }
       }
     }
     .font(font)
-    .lineSpacing(5)
+    .lineSpacing(Zoom.px(5))
     .foregroundStyle(Theme.foreground.opacity(0.8))
     .textSelection(.enabled)
   }

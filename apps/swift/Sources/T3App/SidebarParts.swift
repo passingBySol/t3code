@@ -105,10 +105,10 @@ struct ProjectMonogram: View {
   var body: some View {
     let (text, color) = Self.identity(name)
     Text(text)
-      .font(.system(size: 8, weight: .bold, design: .monospaced))
+      .font(.scaled(8, weight: .bold, design: .monospaced))
       .foregroundStyle(color)
-      .frame(width: 16, height: 16)
-      .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+      .frame(width: Zoom.px(16), height: Zoom.px(16))
+      .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: Zoom.px(4)))
   }
 
   /// projectIconColors.ts, 600 in light and 400 in dark, in `PROJECT_ICON_COLORS` order.

@@ -14,12 +14,12 @@ struct ServersSidebar: View {
   var body: some View {
     VStack(spacing: 0) {
       SidebarSearchHeader(state: state, query: $query)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, Zoom.px(8))
+        .padding(.vertical, Zoom.px(4))
       SidebarView(state: state, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     .background(Theme.sidebar)
-    .navigationSplitViewColumnWidth(min: 220, ideal: 280)
+    .navigationSplitViewColumnWidth(min: Zoom.px(220), ideal: Zoom.px(280))
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let model = state.current { SidebarFooter(model: model, addServer: addServer) }
     }
@@ -32,13 +32,13 @@ struct PairingView: View {
   @State private var link = ""
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: Zoom.px(12)) {
       if done == nil, case .failed = state.localBackend.phase {
         LocalServerSettingsView(backend: state.localBackend).padding(.bottom, 20)
       } else if done == nil, state.localBackend.phase != .off {
         LocalBackendStatus(backend: state.localBackend).padding(.bottom, 20)
       }
-      Text("Connect to a T3 Code server").font(.title2.bold())
+      Text("Connect to a T3 Code server").font(.ui(.title2).bold())
       Text("Paste a pairing link from `t3 pair` or Settings → Connections.")
         .foregroundStyle(.secondary)
       TextField("http://host:port/pair#token=…", text: $link)
@@ -54,8 +54,8 @@ struct PairingView: View {
       }
       SshConnectSection(state: state, done: done)
     }
-    .padding(32)
-    .frame(maxWidth: 520)
+    .padding(Zoom.px(32))
+    .frame(maxWidth: Zoom.px(520))
   }
 
   private func connect() {
@@ -73,32 +73,32 @@ struct SidebarSearchHeader: View {
   @State private var hovered = false
 
   var body: some View {
-    HStack(spacing: 4) {
-      HStack(spacing: 8) {
+    HStack(spacing: Zoom.px(4)) {
+      HStack(spacing: Zoom.px(8)) {
         Image(systemName: "magnifyingglass")
-          .font(.system(size: 14))
+          .font(.scaled(14))
           .foregroundStyle(Theme.mutedForeground.opacity(0.6))
         // A plain field ignores a styled prompt on macOS, so the muted placeholder is an overlay.
         TextField("", text: $query)
           .textFieldStyle(.plain)
-          .font(.system(size: 13, weight: .medium))
+          .font(.scaled(13, weight: .medium))
           .overlay(alignment: .leading) {
             if query.isEmpty {
-              Text("Search").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.mutedForeground)
+              Text("Search").font(.scaled(13, weight: .medium)).foregroundStyle(Theme.mutedForeground)
                 .allowsHitTesting(false)
             }
           }
         if !query.isEmpty {
           Button { query = "" } label: {
-            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+            Image(systemName: "xmark").font(.scaled(10, weight: .semibold))
           }
           .buttonStyle(.plain)
           .foregroundStyle(Theme.mutedForeground)
           .help("Clear search")
         }
       }
-      .padding(.horizontal, 8)
-      .frame(height: 32)
+      .padding(.horizontal, Zoom.px(8))
+      .frame(height: Zoom.px(32))
       .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
       .onHover { hovered = $0 }
       SidebarIconButton(icon: "folder.badge.plus", label: "Add project", size: 28) {
@@ -124,10 +124,10 @@ struct SidebarIconButton: View {
   var body: some View {
     Button(action: action) {
       Group {
-        if let glyph { LucideGlyph(kind: glyph).icon(size: 16) } else { Image(systemName: icon).font(.system(size: 14)) }
+        if let glyph { LucideGlyph(kind: glyph).icon(size: Zoom.px(16)) } else { Image(systemName: icon).font(.scaled(14)) }
       }
         .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground.opacity(0.75))
-        .frame(width: size, height: size)
+        .frame(width: Zoom.px(size), height: Zoom.px(size))
         .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
         .contentShape(Rectangle())
     }
@@ -168,7 +168,7 @@ struct SidebarView: View {
     ScrollView {
       // One shared minute tick for every relative time; rows only repaint when their label changes.
       TimelineView(.everyMinute) { context in
-        LazyVStack(alignment: .leading, spacing: 6) {
+        LazyVStack(alignment: .leading, spacing: Zoom.px(6)) {
           if state.environments.count > 1 { servers }
           ForEach(state.sidebar) { section in
             if let shown = filtered(section) {
@@ -177,11 +177,11 @@ struct SidebarView: View {
           }
           if !query.isEmpty, !state.sidebar.contains(where: { filtered($0) != nil }) {
             Text("No threads found").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
-              .padding(.horizontal, 10).frame(height: 32)
+              .padding(.horizontal, Zoom.px(10)).frame(height: Zoom.px(32))
           }
         }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 8)
+        .padding(.horizontal, Zoom.px(8))
+        .padding(.bottom, Zoom.px(8))
       }
     }
     .alert("Add project", isPresented: $addingProject) {
@@ -258,23 +258,23 @@ struct SidebarView: View {
 
   private var servers: some View {
     VStack(alignment: .leading, spacing: 1) {
-      Text("Servers").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.mutedForeground.opacity(0.6))
-        .padding(.horizontal, 8).frame(height: 28)
+      Text("Servers").font(.scaled(12, weight: .medium)).foregroundStyle(Theme.mutedForeground.opacity(0.6))
+        .padding(.horizontal, Zoom.px(8)).frame(height: Zoom.px(28))
       ForEach(state.environments, id: \.key) { environment in
-        HStack(spacing: 6) {
+        HStack(spacing: Zoom.px(6)) {
           Image(systemName: "server.rack").foregroundStyle(Theme.mutedForeground)
           Text(state.label(environment)).lineLimit(1)
             .fontWeight(environment.key == state.current?.key ? .semibold : .regular)
           Spacer(minLength: 0)
           switch environment.phase {
-          case .live: Circle().fill(Theme.success).frame(width: 6, height: 6)
-          case .failed: Circle().fill(Theme.error).frame(width: 6, height: 6)
+          case .live: Circle().fill(Theme.success).frame(width: Zoom.px(6), height: Zoom.px(6))
+          case .failed: Circle().fill(Theme.error).frame(width: Zoom.px(6), height: Zoom.px(6))
           default: ProgressView().controlSize(.mini)
           }
         }
         .font(Theme.Text.xs)
-        .padding(.horizontal, 10)
-        .frame(height: 28)
+        .padding(.horizontal, Zoom.px(10))
+        .frame(height: Zoom.px(28))
         .contentShape(Rectangle())
         .onTapGesture { state.selectedKey = environment.key }
         .help("New projects and the footer act on the selected server")
@@ -320,7 +320,7 @@ struct SidebarView: View {
         ForEach(section.active) { row($0, .active, now: now, section: section, siblings: activeSiblings) }
         if section.pinned.isEmpty, section.active.isEmpty, section.working.isEmpty, query.isEmpty {
           Text("No active threads").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground.opacity(0.7))
-            .padding(.horizontal, 10).frame(height: 28)
+            .padding(.horizontal, Zoom.px(10)).frame(height: Zoom.px(28))
         }
         ForEach(section.snoozed) { row($0, .snoozed, now: now, section: section, siblings: nil) }
         if !section.settled.isEmpty {
@@ -487,28 +487,28 @@ struct ProjectHeader: View {
     let live = section.pinned.count + section.active.count + section.working.count
     HStack(spacing: 2) {
       Button(action: toggle) {
-        HStack(spacing: 6) {
+        HStack(spacing: Zoom.px(6)) {
           Image(systemName: "chevron.right")
-            .font(.system(size: 9, weight: .semibold))
+            .font(.scaled(9, weight: .semibold))
             .foregroundStyle(Theme.mutedForeground.opacity(0.7))
             .rotationEffect(.degrees(expanded ? 90 : 0))
-            .frame(width: 14)
+            .frame(width: Zoom.px(14))
           ProjectMonogram(name: section.title)
           Text(section.title)
-            .font(.system(size: 12, weight: .medium))
+            .font(.scaled(12, weight: .medium))
             .foregroundStyle(Theme.foreground.opacity(hovered ? 1 : 0.85))
             .lineLimit(1)
           if !section.otherEnvironments.isEmpty {
-            Image(systemName: "server.rack").font(.system(size: 9)).foregroundStyle(Theme.mutedForeground)
+            Image(systemName: "server.rack").font(.scaled(9)).foregroundStyle(Theme.mutedForeground)
               .help("Also on \(section.otherEnvironments.joined(separator: ", "))")
           }
           Spacer(minLength: 0)
           if !expanded, live > 0 {
             Text("\(live)").font(Theme.Text.xs).monospacedDigit()
-              .foregroundStyle(Theme.mutedForeground.opacity(0.7)).padding(.trailing, 4)
+              .foregroundStyle(Theme.mutedForeground.opacity(0.7)).padding(.trailing, Zoom.px(4))
           }
         }
-        .padding(.leading, 6)
+        .padding(.leading, Zoom.px(6))
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
       }
@@ -523,8 +523,8 @@ struct ProjectHeader: View {
       .opacity(hovered || picking ? 1 : 0)
       .allowsHitTesting(hovered || picking)
     }
-    .padding(.trailing, 4)
-    .frame(height: 32)
+    .padding(.trailing, Zoom.px(4))
+    .frame(height: Zoom.px(32))
     .onHover { hovered = $0 }
   }
 }
@@ -535,14 +535,14 @@ struct ProjectColorPanel: View {
   let setColor: (UInt32?) -> Void
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text(name).font(.system(size: 12, weight: .medium)).lineLimit(1)
-        .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+    VStack(alignment: .leading, spacing: Zoom.px(10)) {
+      Text(name).font(.scaled(12, weight: .medium)).lineLimit(1)
+        .padding(.horizontal, Zoom.px(8)).frame(maxWidth: .infinity, minHeight: Zoom.px(32), alignment: .leading)
         .background(
           Color(hex: color ?? 0x3B82F6).opacity(ProjectTint.opacity), in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
-      HStack(spacing: 6) {
+      HStack(spacing: Zoom.px(6)) {
         ForEach(ProjectTint.presets, id: \.self) { preset in
-          Circle().fill(Color(hex: preset)).frame(width: 20, height: 20)
+          Circle().fill(Color(hex: preset)).frame(width: Zoom.px(20), height: Zoom.px(20))
             .overlay(Circle().strokeBorder(Theme.foreground.opacity(color == preset ? 0.8 : 0.1), lineWidth: color == preset ? 2 : 1))
             .contentShape(Circle())
             .onTapGesture { setColor(preset) }
@@ -558,8 +558,8 @@ struct ProjectColorPanel: View {
       .foregroundStyle(Theme.mutedForeground)
       .disabled(color == nil)
     }
-    .padding(12)
-    .frame(width: 232)
+    .padding(Zoom.px(12))
+    .frame(width: Zoom.px(232))
   }
 }
 
@@ -572,17 +572,17 @@ struct ShelfDivider: View {
 
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 8) {
+      HStack(spacing: Zoom.px(8)) {
         Text(expanded ? label : "\(label) (\(count))")
         Rectangle().fill(Theme.border.opacity(0.6)).frame(height: 1)
         Image(systemName: "chevron.down")
-          .font(.system(size: 9, weight: .semibold))
+          .font(.scaled(9, weight: .semibold))
           .rotationEffect(.degrees(expanded ? 0 : 180))
       }
-      .font(.system(size: 12, weight: .medium))
+      .font(.scaled(12, weight: .medium))
       .foregroundStyle(Theme.mutedForeground.opacity(0.6))
-      .padding(.horizontal, 8)
-      .frame(height: 32)
+      .padding(.horizontal, Zoom.px(8))
+      .frame(height: Zoom.px(32))
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -596,7 +596,7 @@ struct SidebarFooter: View {
   @State private var showingUsage = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
+    VStack(alignment: .leading, spacing: Zoom.px(4)) {
       if case .failed(let message) = model.phase {
         Text(message).font(Theme.Text.xs).foregroundStyle(Theme.error)
       }
@@ -615,7 +615,7 @@ struct SidebarFooter: View {
         SidebarIconButton(icon: "server.rack", label: "Add another server", action: addServer)
       }
     }
-    .padding(8)
+    .padding(Zoom.px(8))
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Theme.sidebar)
     .sheet(isPresented: $showingUsage) {
@@ -624,7 +624,7 @@ struct SidebarFooter: View {
         Button("Done") { showingUsage = false }.keyboardShortcut(.defaultAction)
       }
       .padding()
-      .frame(minWidth: 560, minHeight: 440)
+      .frame(minWidth: Zoom.px(560), minHeight: Zoom.px(440))
     }
   }
 }
@@ -644,18 +644,18 @@ struct ThreadRowView: View, Equatable {
   var body: some View {
     let recedes = RowStatus.recedes(thread, active: active)
     let settled = shelf == .settled
-    HStack(spacing: 8) {
+    HStack(spacing: Zoom.px(8)) {
       leading
       Text(thread.title)
-        .font(.system(size: 13, weight: recedes ? .regular : .medium))
+        .font(.scaled(13, weight: recedes ? .regular : .medium))
         .foregroundStyle(titleColor(recedes: recedes))
         .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
       if shelf == .pinned {
-        Image(systemName: "pin").font(.system(size: 10)).foregroundStyle(Theme.mutedForeground.opacity(0.65))
+        Image(systemName: "pin").font(.scaled(10)).foregroundStyle(Theme.mutedForeground.opacity(0.65))
       }
       if shelf == .snoozed {
-        Image(systemName: "moon.zzz").font(.system(size: 10)).foregroundStyle(Theme.info)
+        Image(systemName: "moon.zzz").font(.scaled(10)).foregroundStyle(Theme.info)
       }
       if thread.subagents > 0 {
         Label("\(thread.subagents)", systemImage: "arrow.triangle.branch").labelStyle(.titleAndIcon)
@@ -665,9 +665,9 @@ struct ThreadRowView: View, Equatable {
       if let pr = thread.pullRequest {
         HStack(spacing: 2) {
           if pr.icon == "arrow.triangle.pull" {
-            LucideGlyph(kind: .pullRequest).icon(size: 12)
+            LucideGlyph(kind: .pullRequest).icon(size: Zoom.px(12))
           } else {
-            Image(systemName: pr.icon).font(.system(size: 10))
+            Image(systemName: pr.icon).font(.scaled(10))
           }
           Text(pr.text).font(Theme.Text.xs).monospacedDigit()
         }
@@ -676,15 +676,15 @@ struct ThreadRowView: View, Equatable {
       Text(time)
         .font(Theme.Text.xs).monospacedDigit()
         .foregroundStyle(Theme.mutedForeground.opacity(settled && !hovered ? 0.7 : 1))
-        .frame(minWidth: 28, alignment: .trailing)
+        .frame(minWidth: Zoom.px(28), alignment: .trailing)
     }
-    .padding(.leading, 10)
-    .padding(.trailing, 8)
-    .frame(height: 32)
+    .padding(.leading, Zoom.px(10))
+    .padding(.trailing, Zoom.px(8))
+    .frame(height: Zoom.px(32))
     .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
     .overlay(alignment: .leading) {
       if active {
-        UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2).fill(Theme.success).frame(width: 4, height: 20)
+        UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2).fill(Theme.success).frame(width: Zoom.px(4), height: Zoom.px(20))
       }
     }
     .contentShape(Rectangle())
@@ -693,10 +693,10 @@ struct ThreadRowView: View, Equatable {
 
   @ViewBuilder private var leading: some View {
     if let glyph = RowStatus.glyph(thread) {
-      Image(systemName: glyph.icon).font(.system(size: 12, weight: .medium)).foregroundStyle(glyph.color)
-        .frame(width: 14, height: 14).help(glyph.label)
+      Image(systemName: glyph.icon).font(.scaled(12, weight: .medium)).foregroundStyle(glyph.color)
+        .frame(width: Zoom.px(14), height: Zoom.px(14)).help(glyph.label)
     } else {
-      Circle().fill(Theme.mutedForeground.opacity(0.35)).frame(width: 4, height: 4).frame(width: 14, height: 14)
+      Circle().fill(Theme.mutedForeground.opacity(0.35)).frame(width: Zoom.px(4), height: Zoom.px(4)).frame(width: Zoom.px(14), height: Zoom.px(14))
     }
   }
 

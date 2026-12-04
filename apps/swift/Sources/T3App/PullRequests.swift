@@ -139,7 +139,7 @@ struct PullRequestDetailView: View {
       header
       Divider()
       if let error = model.error {
-        Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled).padding(8)
+        Text(error).font(.ui(.callout)).foregroundStyle(.red).textSelection(.enabled).padding(Zoom.px(8))
       }
       if model.detail == nil, model.error == nil {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -152,7 +152,7 @@ struct PullRequestDetailView: View {
         }
       }
     }
-    .frame(minWidth: 760, minHeight: 560)
+    .frame(minWidth: Zoom.px(760), minHeight: Zoom.px(560))
     .task {
       tab = initialTab
       await model.load()
@@ -161,9 +161,9 @@ struct PullRequestDetailView: View {
 
   private var header: some View {
     let detail = model.detail
-    return VStack(alignment: .leading, spacing: 6) {
+    return VStack(alignment: .leading, spacing: Zoom.px(6)) {
       HStack(alignment: .firstTextBaseline) {
-        Text(detail?["title"]?.string ?? "\(model.ref.repository)#\(model.ref.number)").font(.title3.bold())
+        Text(detail?["title"]?.string ?? "\(model.ref.repository)#\(model.ref.number)").font(.ui(.title3).bold())
         Text("#\(model.ref.number)").foregroundStyle(.secondary)
         Spacer()
         if model.busy { ProgressView().controlSize(.small) }
@@ -172,7 +172,7 @@ struct PullRequestDetailView: View {
         Button("Done", action: close).keyboardShortcut(.cancelAction)
       }
       if let detail {
-        HStack(spacing: 8) {
+        HStack(spacing: Zoom.px(8)) {
           PullRequestStateBadge(state: detail["state"]?.string, draft: detail["isDraft"]?.bool == true)
           Text("\(detail["author"]?["login"]?.string ?? "someone") \(Self.verb(detail["state"]?.string)) \(detail["headBranch"]?.string ?? "") into \(detail["baseBranch"]?.string ?? "")")
             .foregroundStyle(.secondary)
@@ -180,7 +180,7 @@ struct PullRequestDetailView: View {
           Text("−\(Int(detail["deletions"]?.number ?? 0))").foregroundStyle(.red)
           Text("\(Int(detail["changedFiles"]?.number ?? 0)) files").foregroundStyle(.secondary)
         }
-        .font(.callout)
+        .font(.ui(.callout))
       }
       Picker("", selection: $tab) {
         ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -222,7 +222,7 @@ struct PullRequestDetailView: View {
 
   private var conversation: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: Zoom.px(14)) {
         let body = model.detail?["body"]?.string ?? ""
         GroupBox {
           if body.isEmpty {
@@ -232,17 +232,17 @@ struct PullRequestDetailView: View {
           }
         }
         ForEach(timeline, id: \.id) { entry in
-          VStack(alignment: .leading, spacing: 4) {
+          VStack(alignment: .leading, spacing: Zoom.px(4)) {
             HStack {
               Text(entry.author).bold()
               if let note = entry.note { Text(note).foregroundStyle(.secondary) }
               Spacer()
-              Text(entry.date).font(.caption).foregroundStyle(.secondary)
+              Text(entry.date).font(.ui(.caption)).foregroundStyle(.secondary)
             }
             if !entry.body.isEmpty { MarkdownView(text: entry.body).textSelection(.enabled) }
           }
-          .padding(10)
-          .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+          .padding(Zoom.px(10))
+          .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Zoom.px(8)))
         }
         if model.canComment || !model.verdicts.isEmpty { composer }
       }
@@ -294,11 +294,11 @@ struct PullRequestDetailView: View {
   }
 
   private var composer: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: Zoom.px(8)) {
       TextEditor(text: $draft)
-        .font(.body)
-        .frame(minHeight: 80)
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+        .font(.ui(.body))
+        .frame(minHeight: Zoom.px(80))
+        .overlay(RoundedRectangle(cornerRadius: Zoom.px(6)).stroke(.quaternary))
       HStack {
         if !model.verdicts.isEmpty {
           Picker("Review", selection: $verdict) {
@@ -334,9 +334,9 @@ struct PullRequestDetailView: View {
           HStack {
             Image(systemName: Self.checkIcon(check["status"]?.string)).foregroundStyle(Self.checkColor(check["status"]?.string))
             Text(check["name"]?.string ?? "check")
-            if check["required"]?.bool == true { Text("Required").font(.caption).foregroundStyle(.secondary) }
+            if check["required"]?.bool == true { Text("Required").font(.ui(.caption)).foregroundStyle(.secondary) }
             Spacer()
-            if let description = check["description"]?.string { Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            if let description = check["description"]?.string { Text(description).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1) }
             if let url = check["url"]?.string.flatMap(URL.init(string:)) { Link("Details", destination: url) }
           }
         }
@@ -368,7 +368,7 @@ struct PullRequestDetailView: View {
       if let files = model.files {
         VStack(spacing: 0) {
           if model.diffTruncated {
-            Text("Some files could not be shown here (binary or too large).").font(.caption).foregroundStyle(.secondary).padding(6)
+            Text("Some files could not be shown here (binary or too large).").font(.ui(.caption)).foregroundStyle(.secondary).padding(Zoom.px(6))
           }
           DiffFilesView(files: files)
         }
@@ -383,7 +383,7 @@ struct PullRequestDetailView: View {
     let guide = model.guide?["guide"] ?? .null
     let run = model.guide?["run"] ?? .null
     return ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: Zoom.px(14)) {
         if run["_tag"]?.string == "Running" {
           Label("Writing the review guide…", systemImage: "hourglass")
         } else if run["_tag"]?.string == "Failed" {
@@ -399,22 +399,22 @@ struct PullRequestDetailView: View {
           }
         } else {
           if guide["headSha"]?.string != model.guide?["currentHeadSha"]?.string {
-            Text("Written for an older commit.").font(.caption).foregroundStyle(.orange)
+            Text("Written for an older commit.").font(.ui(.caption)).foregroundStyle(.orange)
           }
           ForEach(Array((guide["stops"]?.array ?? []).enumerated()), id: \.offset) { index, stop in
-            VStack(alignment: .leading, spacing: 6) {
-              Text("\(index + 1). \(stop["title"]?.string ?? "")").font(.headline)
+            VStack(alignment: .leading, spacing: Zoom.px(6)) {
+              Text("\(index + 1). \(stop["title"]?.string ?? "")").font(.ui(.headline))
               if let attention = stop["attention"], !attention.isNull {
                 Label(attention["note"]?.string ?? "", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
               }
               MarkdownView(text: stop["summary"]?.string ?? "")
               ForEach(Array((stop["files"]?.array ?? []).enumerated()), id: \.offset) { _, file in
                 Text("\(file["path"]?.string ?? "")\(file["note"]?.string.map { " — \($0)" } ?? "")")
-                  .font(.callout.monospaced()).foregroundStyle(.secondary)
+                  .font(.ui(.callout).monospaced()).foregroundStyle(.secondary)
               }
               ForEach(Array((stop["notes"]?.array ?? []).enumerated()), id: \.offset) { _, note in
                 VStack(alignment: .leading, spacing: 2) {
-                  Text("\(note["path"]?.string ?? ""):\(Int(note["line"]?.number ?? 0)) · \(note["title"]?.string ?? "")").font(.callout.bold())
+                  Text("\(note["path"]?.string ?? ""):\(Int(note["line"]?.number ?? 0)) · \(note["title"]?.string ?? "")").font(.ui(.callout).bold())
                   MarkdownView(text: note["body"]?.string ?? "")
                 }
               }
@@ -422,9 +422,9 @@ struct PullRequestDetailView: View {
                 Label(question.string ?? "", systemImage: "questionmark.circle")
               }
             }
-            .padding(10)
+            .padding(Zoom.px(10))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Zoom.px(8)))
           }
           Button("Rewrite the guide") { Task { await model.generateGuide() } }.disabled(model.busy)
         }
@@ -447,7 +447,7 @@ struct PullRequestStateBadge: View {
     let (label, color): (String, Color) =
       draft && state == "open" ? ("Draft", .secondary)
       : state == "open" ? ("Open", .green) : state == "merged" ? ("Merged", .purple) : ("Closed", .red)
-    Text(label).font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+    Text(label).font(.ui(.caption).bold()).padding(.horizontal, Zoom.px(6)).padding(.vertical, 2)
       .background(color.opacity(0.18), in: Capsule()).foregroundStyle(color)
   }
 }
@@ -466,7 +466,7 @@ struct PullRequestsView: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Text("Pull requests").font(.headline)
+        Text("Pull requests").font(.ui(.headline))
         Picker("", selection: $state) {
           Text("Open").tag("open")
           Text("Merged").tag("merged")
@@ -476,7 +476,7 @@ struct PullRequestsView: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .fixedSize()
-        TextField("Search", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
+        TextField("Search", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: Zoom.px(220))
         Spacer()
         Button("Done", action: close).keyboardShortcut(.cancelAction)
       }
@@ -525,7 +525,7 @@ struct PullRequestsView: View {
         }
       }
     }
-    .frame(minWidth: 680, minHeight: 480)
+    .frame(minWidth: Zoom.px(680), minHeight: Zoom.px(480))
     .task(id: "\(state)|\(query)") { await load() }
     .sheet(item: Binding(get: { opened.map(Opened.init) }, set: { opened = $0?.ref })) { item in
       if let connection = model.viewConnection {
@@ -543,7 +543,7 @@ struct PullRequestsView: View {
     HStack {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).lineLimit(1)
-        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        Text(subtitle).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(1)
       }
       Spacer()
       if let checks {

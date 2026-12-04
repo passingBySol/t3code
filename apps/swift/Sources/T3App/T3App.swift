@@ -22,6 +22,7 @@ struct T3App: App {
     Debug.scheduleSnapshot()
     Debug.traceOcclusion()
     Debug.scheduleHide()
+    Debug.scheduleZoom()
   }
 
   var body: some Scene {
@@ -42,6 +43,12 @@ struct T3App: App {
         }
         .shortcut("chat.new", (model?.keybindings ?? []), fallback: KeyboardShortcut("n", modifiers: .command))
         Button("Add Server…") { NotificationCenter.default.post(name: .addServer, object: nil) }
+      }
+      CommandGroup(before: .toolbar) {
+        Button("Actual Size") { Zoom.shared.reset() }.keyboardShortcut("0", modifiers: .command)
+        Button("Zoom In") { Zoom.shared.zoomIn() }.keyboardShortcut("=", modifiers: .command)
+        Button("Zoom Out") { Zoom.shared.zoomOut() }.keyboardShortcut("-", modifiers: .command)
+        Divider()
       }
       CommandMenu("Thread") {
         let model = state.current
@@ -138,7 +145,11 @@ struct RootView: View {
       .background {
         Button("") { showingPalette = true }
           .shortcut("commandPalette.toggle", model.keybindings, fallback: KeyboardShortcut("k", modifiers: .command)).hidden()
+        // ⌘+ (⇧⌘=) also zooms in, as in the Electron menu's hidden accelerator.
+        Button("") { Zoom.shared.zoomIn() }.keyboardShortcut("+", modifiers: .command).hidden()
       }
+      // Text without an explicit font follows the zoom too.
+      .font(Theme.Text.sm)
       .overlay(alignment: .bottom) {
         if let error = model.actionError {
           Text(error).font(.caption).foregroundStyle(.red).padding(8)

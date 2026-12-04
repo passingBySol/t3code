@@ -42,19 +42,19 @@ struct ComposerView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: 12) {
+      VStack(alignment: .leading, spacing: Zoom.px(12)) {
         if !images.isEmpty || rejected != nil { attachmentStrip }
         editor
         if let completion {
           Text("Tab: …\(completion)").font(Theme.Text.xs).foregroundStyle(.tertiary).lineLimit(1)
         }
       }
-      .padding(.horizontal, 16)
-      .padding(.top, 16)
-      .padding(.bottom, 8)
+      .padding(.horizontal, Zoom.px(16))
+      .padding(.top, Zoom.px(16))
+      .padding(.bottom, Zoom.px(8))
       .contentShape(Rectangle())
       .onTapGesture { focused = true }
-      HStack(spacing: 8) {
+      HStack(spacing: Zoom.px(8)) {
         if let settings {
           ComposerControls(
             settings: settings, providers: providers, onModelSelection: onModelSelection,
@@ -64,23 +64,23 @@ struct ComposerView: View {
         }
         Spacer(minLength: 0)
         Button { pickImages() } label: {
-          Image(systemName: "paperclip").font(.system(size: 14))
+          Image(systemName: "paperclip").font(.scaled(14))
         }
         .buttonStyle(ComposerIconStyle())
         .help("Attach files or images (or drop or paste them here)")
         primaryAction
       }
-      .padding(.leading, 8)
-      .padding(.trailing, 16)
-      .padding(.bottom, 16)
+      .padding(.leading, Zoom.px(8))
+      .padding(.trailing, Zoom.px(16))
+      .padding(.bottom, Zoom.px(16))
     }
     .background {
-      RoundedRectangle(cornerRadius: 24, style: .continuous)
+      RoundedRectangle(cornerRadius: Zoom.px(24), style: .continuous)
         .fill(Theme.card)
         .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.1), radius: 14, y: 8)
     }
     .overlay {
-      RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.composerOutline)
+      RoundedRectangle(cornerRadius: Zoom.px(24), style: .continuous).strokeBorder(Theme.composerOutline)
     }
     .overlay(alignment: .topLeading) {
       if !suggestions.isEmpty {
@@ -88,9 +88,9 @@ struct ComposerView: View {
       }
     }
     .frame(maxWidth: Theme.chatContentMaxWidth)
-    .padding(.horizontal, 16)
-    .padding(.top, 4)
-    .padding(.bottom, 12)
+    .padding(.horizontal, Zoom.px(16))
+    .padding(.top, Zoom.px(4))
+    .padding(.bottom, Zoom.px(12))
     .frame(maxWidth: .infinity)
     .background {
       if running, let onQueue {
@@ -125,7 +125,7 @@ struct ComposerView: View {
         .shortcut("composer.searchPromptHistory", bindings, fallback: KeyboardShortcut("r", modifiers: .control)).hidden()
     }
     .popover(isPresented: $showingHistory) {
-      VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: Zoom.px(6)) {
         TextField("Search past prompts", text: $historyQuery).textFieldStyle(.roundedBorder)
         List(ComposerTokens.search(corpus, query: historyQuery, limit: 30), id: \.self) { prompt in
           Button {
@@ -135,8 +135,8 @@ struct ComposerView: View {
           .buttonStyle(.plain)
         }
       }
-      .padding(10)
-      .frame(width: 460, height: 340)
+      .padding(Zoom.px(10))
+      .frame(width: Zoom.px(460), height: Zoom.px(340))
     }
     .onDrop(of: [.fileURL], isTargeted: nil) { providers in
       for provider in providers {
@@ -159,7 +159,7 @@ struct ComposerView: View {
         }
       }
       .font(Theme.Text.base)
-      .lineSpacing(5)
+      .lineSpacing(Zoom.px(5))
       .lineLimit(3...10)
       .focused($focused)
       .onSubmit(send)
@@ -193,7 +193,7 @@ struct ComposerView: View {
 
   private var attachmentStrip: some View {
     ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 8) {
+      HStack(spacing: Zoom.px(8)) {
         ForEach(images) { image in
           DraftAttachmentView(draft: image) { images.removeAll { $0.id == image.id } }
         }
@@ -207,20 +207,20 @@ struct ComposerView: View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(suggestions.prefix(8).enumerated()), id: \.element.id) { index, suggestion in
         Button { accept(suggestion) } label: {
-          HStack(spacing: 8) {
+          HStack(spacing: Zoom.px(8)) {
             Text(suggestion.label).font(Theme.Text.sm).foregroundStyle(Theme.foreground).lineLimit(1)
             Text(suggestion.detail).font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground).lineLimit(1)
             Spacer(minLength: 0)
           }
-          .padding(.horizontal, 8)
-          .frame(height: 28)
+          .padding(.horizontal, Zoom.px(8))
+          .frame(height: Zoom.px(28))
           .background(index == selected ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
       }
     }
-    .padding(4)
+    .padding(Zoom.px(4))
     .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius + 2, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: Theme.radius + 2, style: .continuous).strokeBorder(Theme.border)
@@ -233,13 +233,13 @@ struct ComposerView: View {
   @ViewBuilder private var primaryAction: some View {
     if running, !canSend {
       Button(action: onStop) {
-        RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
+        RoundedRectangle(cornerRadius: 1.5).frame(width: Zoom.px(8), height: Zoom.px(8))
       }
       .buttonStyle(ComposerCircleStyle(fill: Theme.error))
       .help("Interrupt")
     } else {
       Button(action: send) {
-        Image(systemName: running ? "arrow.turn.up.right" : "arrow.up").font(.system(size: 13, weight: .bold))
+        Image(systemName: running ? "arrow.turn.up.right" : "arrow.up").font(.scaled(13, weight: .bold))
       }
       .buttonStyle(ComposerCircleStyle(fill: Theme.primary))
       .keyboardShortcut(.return, modifiers: .command)
@@ -366,7 +366,7 @@ private struct ComposerControls: View, @MainActor Equatable {
     let descriptors = settings.descriptors(in: providers)
     let access = Self.accessModes.first { $0.id == settings.runtimeMode } ?? Self.accessModes[0]
     let plan = settings.interactionMode == "plan"
-    HStack(spacing: 4) {
+    HStack(spacing: Zoom.px(4)) {
       Menu {
         ForEach(providers) { provider in
           Menu(provider.ready ? provider.name : "\(provider.name) (unavailable)") {
@@ -432,8 +432,8 @@ private struct ComposerControls: View, @MainActor Equatable {
       .help(access.detail)
       separator
       Button { onInteractionMode(plan ? "default" : "plan") } label: {
-        HStack(spacing: 6) {
-          Image(systemName: plan ? "pencil.and.ruler" : "hammer").font(.system(size: 13))
+        HStack(spacing: Zoom.px(6)) {
+          Image(systemName: plan ? "pencil.and.ruler" : "hammer").font(.scaled(13))
           Text(plan ? "Plan" : "Build")
         }
       }
@@ -444,7 +444,7 @@ private struct ComposerControls: View, @MainActor Equatable {
   }
 
   private var separator: some View {
-    Rectangle().fill(Theme.border).frame(width: 1, height: 16).padding(.horizontal, 2)
+    Rectangle().fill(Theme.border).frame(width: 1, height: Zoom.px(16)).padding(.horizontal, 2)
   }
 
   /// modelTraits.ts `buildTraitsTriggerDisplay`: selected labels joined by
@@ -475,10 +475,10 @@ private struct PillLabel<Icon: View>: View {
   @ViewBuilder let icon: Icon
 
   var body: some View {
-    HStack(spacing: 6) {
-      icon.font(.system(size: 13)).frame(width: 16, height: 16)
+    HStack(spacing: Zoom.px(6)) {
+      icon.font(.scaled(13)).frame(width: Zoom.px(16), height: Zoom.px(16))
       Text(title).lineLimit(1)
-      Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.mutedForeground)
+      Image(systemName: "chevron.down").font(.scaled(9, weight: .semibold)).foregroundStyle(Theme.mutedForeground)
     }
   }
 }
@@ -508,9 +508,9 @@ struct ComposerPillStyle: ButtonStyle {
       configuration.label
         .font(Theme.Text.sm.weight(.medium))
         .foregroundStyle(lit ? Theme.foreground : Theme.mutedForeground)
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(lit ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, Zoom.px(10))
+        .frame(height: Zoom.px(28))
+        .background(lit ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: Zoom.px(8), style: .continuous))
         .contentShape(Rectangle())
         .opacity(enabled ? 1 : 0.64)
         .onHover { hovering = $0 }
@@ -529,8 +529,8 @@ struct ComposerIconStyle: ButtonStyle {
     var body: some View {
       configuration.label
         .foregroundStyle(hovering ? Theme.foreground : Theme.mutedForeground)
-        .frame(width: 28, height: 28)
-        .background(hovering || configuration.isPressed ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .frame(width: Zoom.px(28), height: Zoom.px(28))
+        .background(hovering || configuration.isPressed ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: Zoom.px(8)))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
@@ -545,7 +545,7 @@ struct ComposerCircleStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .foregroundStyle(.white)
-      .frame(width: 32, height: 32)
+      .frame(width: Zoom.px(32), height: Zoom.px(32))
       .background(fill.opacity(configuration.isPressed ? 0.85 : 1), in: Circle())
       .shadow(color: fill.opacity(enabled ? 0.24 : 0), radius: 1, y: 1)
       .opacity(enabled ? 1 : 0.64)
@@ -582,31 +582,31 @@ private struct DraftAttachmentView: View {
         Theme.muted
         if let thumbnail { Image(nsImage: thumbnail).resizable().scaledToFill() }
       }
-      .frame(width: 64, height: 64)
-      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-      .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.border) }
-      .overlay(alignment: .topTrailing) { removeButton.padding(4) }
+      .frame(width: Zoom.px(64), height: Zoom.px(64))
+      .clipShape(RoundedRectangle(cornerRadius: Zoom.px(8), style: .continuous))
+      .overlay { RoundedRectangle(cornerRadius: Zoom.px(8), style: .continuous).strokeBorder(Theme.border) }
+      .overlay(alignment: .topTrailing) { removeButton.padding(Zoom.px(4)) }
       .help(draft.name)
       .task(id: draft.id) { thumbnail = Self.thumbnail(draft.data) }
     } else {
-      HStack(spacing: 6) {
+      HStack(spacing: Zoom.px(6)) {
         Image(systemName: "doc").foregroundStyle(Theme.mutedForeground)
         Text(draft.name).foregroundStyle(Theme.foreground).lineLimit(1)
         Text(draft.data.count.formatted(.byteCount(style: .file))).font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground)
         removeButton
       }
       .font(Theme.Text.xs)
-      .padding(.leading, 8)
-      .padding(.trailing, 4)
-      .frame(height: 28)
+      .padding(.leading, Zoom.px(8))
+      .padding(.trailing, Zoom.px(4))
+      .frame(height: Zoom.px(28))
       .overlay { RoundedRectangle(cornerRadius: Theme.radiusSmall).strokeBorder(Theme.border) }
     }
   }
 
   private var removeButton: some View {
     Button(action: onRemove) {
-      Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
-        .frame(width: 18, height: 18)
+      Image(systemName: "xmark").font(.scaled(8, weight: .bold)).foregroundStyle(.white)
+        .frame(width: Zoom.px(18), height: Zoom.px(18))
         .background(.black.opacity(0.6), in: Circle())
     }
     .buttonStyle(.plain)
@@ -635,7 +635,7 @@ struct PendingRequestView: View {
   @State private var custom: [String: String] = [:]
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: Zoom.px(10)) {
       switch request.kind {
       case .approval(let kind, let prompt, let options):
         Label(Self.title(kind), systemImage: "shield").font(Theme.Text.sm.weight(.semibold))
@@ -652,7 +652,7 @@ struct PendingRequestView: View {
         Label("The agent has a question", systemImage: "questionmark.bubble").font(Theme.Text.sm.weight(.semibold))
           .labelStyle(TintedIconLabel(tint: Theme.warning))
         ForEach(questions) { question in
-          VStack(alignment: .leading, spacing: 6) {
+          VStack(alignment: .leading, spacing: Zoom.px(6)) {
             Text(question.header).font(Theme.Text.sm.weight(.semibold))
             Text(question.question)
             ForEach(question.options) { option in
@@ -660,7 +660,7 @@ struct PendingRequestView: View {
                 VStack(alignment: .leading) {
                   Text(option.label)
                   if !option.description.isEmpty {
-                    Text(option.description).font(.caption).foregroundStyle(.secondary)
+                    Text(option.description).font(.ui(.caption)).foregroundStyle(.secondary)
                   }
                 }
               }
@@ -681,7 +681,7 @@ struct PendingRequestView: View {
       }
     }
     .font(Theme.Text.sm)
-    .padding(12)
+    .padding(Zoom.px(12))
     .composerDrawer(tint: Theme.warning)
   }
 
@@ -739,18 +739,18 @@ struct QueueView: View {
 
   var body: some View {
     let queue = thread.queue
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: Zoom.px(6)) {
       HStack {
         Label("Queued", systemImage: "list.bullet").foregroundStyle(Theme.mutedForeground)
         Text("\(queue.queued.count)").fontWeight(.medium).foregroundStyle(Theme.mutedForeground).monospacedDigit()
         Spacer()
         if queue.isHeld {
-          Text("Paused").foregroundStyle(.orange).font(.caption)
+          Text("Paused").foregroundStyle(.orange).font(.ui(.caption))
           Button("Resume") { Task { await thread.resumeQueue() } }
         }
       }
       ForEach(Array(queue.queued.enumerated()), id: \.element.id) { index, entry in
-        HStack(alignment: .top, spacing: 6) {
+        HStack(alignment: .top, spacing: Zoom.px(6)) {
           if editing == entry.runId {
             TextField("Message", text: $editText, axis: .vertical)
               .textFieldStyle(.roundedBorder)
@@ -795,8 +795,8 @@ struct QueueView: View {
       }
     }
     .font(Theme.Text.xs)
-    .padding(.horizontal, 12)
-    .padding(.vertical, 8)
+    .padding(.horizontal, Zoom.px(12))
+    .padding(.vertical, Zoom.px(8))
     .composerDrawer()
   }
 }
@@ -805,7 +805,7 @@ struct QueueView: View {
 /// that sits on the composer's top edge.
 extension View {
   func composerDrawer(tint: Color? = nil) -> some View {
-    let shape = UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16, style: .continuous)
+    let shape = UnevenRoundedRectangle(topLeadingRadius: Zoom.px(16), topTrailingRadius: Zoom.px(16), style: .continuous)
     return frame(maxWidth: .infinity, alignment: .leading)
       .background {
         shape.fill(Theme.card)
@@ -813,8 +813,8 @@ extension View {
       }
       .overlay { shape.strokeBorder(tint.map { $0.opacity(0.28) } ?? Theme.composerOutline) }
       .frame(maxWidth: Theme.chatContentMaxWidth - 44)
-      .padding(.horizontal, 16)
-      .padding(.top, 8)
+      .padding(.horizontal, Zoom.px(16))
+      .padding(.top, Zoom.px(8))
       .frame(maxWidth: .infinity)
   }
 }
@@ -823,7 +823,7 @@ private struct TintedIconLabel: LabelStyle {
   let tint: Color
 
   func makeBody(configuration: Configuration) -> some View {
-    HStack(spacing: 8) {
+    HStack(spacing: Zoom.px(8)) {
       configuration.icon.foregroundStyle(tint)
       configuration.title
     }
@@ -845,12 +845,12 @@ struct AttachmentThumb: View {
           Rectangle().fill(.quaternary)
         }
       } else {
-        Label(attachment.name, systemImage: "doc").font(.caption).lineLimit(1).padding(6)
+        Label(attachment.name, systemImage: "doc").font(.ui(.caption)).lineLimit(1).padding(Zoom.px(6))
       }
     }
     .frame(width: attachment.isImage ? 96 : nil, height: attachment.isImage ? 72 : nil)
-    .clipShape(RoundedRectangle(cornerRadius: 6))
-    .background(.quaternary.opacity(attachment.isImage ? 0 : 0.6), in: RoundedRectangle(cornerRadius: 6))
+    .clipShape(RoundedRectangle(cornerRadius: Zoom.px(6)))
+    .background(.quaternary.opacity(attachment.isImage ? 0 : 0.6), in: RoundedRectangle(cornerRadius: Zoom.px(6)))
     .help(attachment.name)
     .task {
       guard attachment.isImage, image == nil, let connection else { return }

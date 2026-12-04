@@ -26,7 +26,7 @@ struct ThreadDetailsPanel: View {
   @State private var showingPrevious = false
   @AppStorage("preferredEditor") private var preferredEditor = ""
 
-  static let width: CGFloat = 280
+  static var width: CGFloat { Zoom.px(280) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -54,11 +54,11 @@ struct ThreadDetailsPanel: View {
         }
         DetailsRow(icon: "doc.badge.plus", title: "Changes", action: openChanges, trailing: {
           if let totals = git?.changeTotals {
-            HStack(spacing: 4) {
+            HStack(spacing: Zoom.px(4)) {
               Text("+\(totals.insertions.formatted())").foregroundStyle(Theme.success)
               Text("−\(totals.deletions.formatted())").foregroundStyle(Theme.error)
             }
-            .font(.system(size: 12, design: .monospaced))
+            .font(.scaled(12, design: .monospaced))
           }
         })
         .disabled(thread.checkpoints.isEmpty)
@@ -72,8 +72,8 @@ struct ThreadDetailsPanel: View {
       }
     }
     .frame(width: Self.width)
-    .background(Theme.card, in: RoundedRectangle(cornerRadius: 24))
-    .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.border, lineWidth: 1))
+    .background(Theme.card, in: RoundedRectangle(cornerRadius: Zoom.px(24)))
+    .overlay(RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1))
     .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
     .onAppear {
       git = sourceControl()
@@ -92,22 +92,22 @@ struct ThreadDetailsPanel: View {
     let running = thread.subagents.filter { !$0.finished }
     return section(separated: true) {
       Text(running.isEmpty ? "Lineage" : "Lineage · \(running.count) running")
-        .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.mutedForeground)
-        .frame(minHeight: 32, alignment: .leading).padding(.horizontal, 6)
+        .font(.scaled(11, weight: .medium)).foregroundStyle(Theme.mutedForeground)
+        .frame(minHeight: Zoom.px(32), alignment: .leading).padding(.horizontal, Zoom.px(6))
       if let parent = thread.parentThreadId {
         DetailsRow(icon: "arrow.turn.left.up", title: "Parent thread") { openThread(parent) }
       }
       ForEach(running) { agent in agentRow(agent) }
       if !previous.isEmpty {
         Button { showingPrevious.toggle() } label: {
-          HStack(spacing: 8) {
+          HStack(spacing: Zoom.px(8)) {
             Text("Previous agents (\(previous.count))")
             Rectangle().fill(Theme.border).frame(height: 1)
             if failed > 0 { Text("\(failed) failed").foregroundStyle(Theme.error) }
-            Image(systemName: showingPrevious ? "chevron.up" : "chevron.down").font(.system(size: 10))
+            Image(systemName: showingPrevious ? "chevron.up" : "chevron.down").font(.scaled(10))
           }
-          .font(.system(size: 12)).foregroundStyle(Theme.mutedForeground)
-          .padding(.horizontal, 6).frame(height: 28).contentShape(Rectangle())
+          .font(.scaled(12)).foregroundStyle(Theme.mutedForeground)
+          .padding(.horizontal, Zoom.px(6)).frame(height: Zoom.px(28)).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         if showingPrevious { ForEach(previous) { agent in agentRow(agent) } }
@@ -127,7 +127,7 @@ struct ThreadDetailsPanel: View {
 
   private func section<Content: View>(separated: Bool, @ViewBuilder content: () -> Content) -> some View {
     VStack(alignment: .leading, spacing: 0, content: content)
-      .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 10)
+      .padding(.horizontal, Zoom.px(8)).padding(.top, Zoom.px(8)).padding(.bottom, Zoom.px(10))
       .overlay(alignment: .top) { if separated { Rectangle().fill(Theme.border.opacity(0.65)).frame(height: 1) } }
   }
 
@@ -154,31 +154,31 @@ struct DetailsRow<Trailing: View, Menu: View>: View {
   var body: some View {
     HStack(spacing: 0) {
       Button { action?() } label: {
-        HStack(spacing: 10) {
-          Image(systemName: icon).font(.system(size: 13)).foregroundStyle(Theme.mutedForeground).frame(width: 16)
+        HStack(spacing: Zoom.px(10)) {
+          Image(systemName: icon).font(.scaled(13)).foregroundStyle(Theme.mutedForeground).frame(width: Zoom.px(16))
           Text(title).lineLimit(1).truncationMode(.tail)
-          Spacer(minLength: 4)
+          Spacer(minLength: Zoom.px(4))
           trailing
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Zoom.px(10))
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .allowsHitTesting(action != nil)
       if Menu.self != EmptyView.self {
-        Rectangle().fill(Theme.border.opacity(0.65)).frame(width: 1, height: 16)
+        Rectangle().fill(Theme.border.opacity(0.65)).frame(width: 1, height: Zoom.px(16))
         SwiftUI.Menu { menu } label: {
-          Image(systemName: "chevron.down").font(.system(size: 11)).foregroundStyle(Theme.mutedForeground)
+          Image(systemName: "chevron.down").font(.scaled(11)).foregroundStyle(Theme.mutedForeground)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-        .frame(width: 32)
+        .frame(width: Zoom.px(32))
       }
     }
-    .font(.system(size: 13, weight: .medium))
+    .font(.scaled(13, weight: .medium))
     .foregroundStyle(Theme.foreground.opacity(0.8))
-    .frame(height: 32)
-    .background(hovering ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+    .frame(height: Zoom.px(32))
+    .background(hovering ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: Zoom.px(8)))
     .onHover { hovering = $0 }
   }
 }
@@ -210,28 +210,28 @@ private struct PullRequestDetailsRow: View {
     Button {
       if let url = URL(string: link.url) { NSWorkspace.shared.open(url) }
     } label: {
-      HStack(alignment: .top, spacing: 10) {
-        Image(systemName: "arrow.triangle.pull").font(.system(size: 13)).foregroundStyle(stateColor).frame(width: 16)
-        VStack(alignment: .leading, spacing: 4) {
+      HStack(alignment: .top, spacing: Zoom.px(10)) {
+        Image(systemName: "arrow.triangle.pull").font(.scaled(13)).foregroundStyle(stateColor).frame(width: Zoom.px(16))
+        VStack(alignment: .leading, spacing: Zoom.px(4)) {
           Text(link.title).lineLimit(1)
-          HStack(spacing: 10) {
+          HStack(spacing: Zoom.px(10)) {
             Text("#\(link.number)")
             if let checks = link.checks {
               Label(checks.capitalized, systemImage: PullRequestDetailView.checkIcon(checks))
                 .foregroundStyle(PullRequestDetailView.checkColor(checks))
             }
           }
-          .font(.system(size: 12)).foregroundStyle(Theme.mutedForeground)
+          .font(.scaled(12)).foregroundStyle(Theme.mutedForeground)
         }
         Spacer(minLength: 0)
       }
-      .font(.system(size: 13, weight: .medium))
+      .font(.scaled(13, weight: .medium))
       .foregroundStyle(Theme.foreground.opacity(0.8))
-      .padding(.horizontal, 10).padding(.vertical, 7)
+      .padding(.horizontal, Zoom.px(10)).padding(.vertical, Zoom.px(7))
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .background(hovering ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+    .background(hovering ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: Zoom.px(8)))
     .onHover { hovering = $0 }
     .help(link.url)
   }

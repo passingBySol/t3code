@@ -45,6 +45,20 @@ enum Debug {
     }
   }
 
+  /// `T3_ZOOM_AFTER=N` sends the View menu's ⌘= after N seconds (`T3_ZOOM_KEY` picks another key, e.g. `-` or `0`).
+  @MainActor static func scheduleZoom() {
+    guard let delay = Double(environment["T3_ZOOM_AFTER"] ?? "") else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+      let key = environment["T3_ZOOM_KEY"] ?? "="
+      guard let event = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+        windowNumber: NSApplication.shared.windows.first(where: \.isVisible)?.windowNumber ?? 0, context: nil,
+        characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)
+      else { return }
+      trace("zoom key \(key) handled \(NSApplication.shared.mainMenu?.performKeyEquivalent(with: event) == true) factor \(Zoom.shared.factor)")
+    }
+  }
+
   /// The innermost scroll view under `point`, in `view`'s coordinates.
   @MainActor private static func scrollView(in view: NSView, at point: CGPoint) -> NSScrollView? {
     for sub in view.subviews.reversed() {

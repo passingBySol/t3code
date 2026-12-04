@@ -194,11 +194,11 @@ struct SourceControlView: View {
         reviewing = PullRequestRef(projectId: projectId, host: key.host, repository: key.repository, number: key.number)
       }
     }
-    .buttonStyle(.borderless).font(.caption)
+    .buttonStyle(.borderless).font(.ui(.caption))
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: Zoom.px(10)) {
       if !model.isRepo {
         Text("This folder is not a git repository.").foregroundStyle(.secondary)
         Button("Initialize repository") { Task { await model.initialize() } }
@@ -211,7 +211,7 @@ struct SourceControlView: View {
             Divider()
             Button("New branch…") { creatingBranch = true }
           } label: {
-            Label(model.branch ?? "detached", systemImage: "arrow.triangle.branch").font(.headline)
+            Label(model.branch ?? "detached", systemImage: "arrow.triangle.branch").font(.ui(.headline))
           }
           .menuStyle(.borderlessButton)
           .fixedSize()
@@ -233,32 +233,32 @@ struct SourceControlView: View {
         ForEach(thread.pullRequestLinks) { link in
           HStack {
             if let url = URL(string: link.url) {
-              Link(destination: url) { Label(link.title, systemImage: "link") }.font(.caption)
+              Link(destination: url) { Label(link.title, systemImage: "link") }.font(.ui(.caption))
             }
-            if let state = link.state { Text(state).font(.caption2).foregroundStyle(.secondary) }
+            if let state = link.state { Text(state).font(.ui(.caption2)).foregroundStyle(.secondary) }
             Spacer()
             review(link.url)
-            Button("Unlink") { Task { await thread.unlinkPullRequest(link) } }.buttonStyle(.borderless).font(.caption)
+            Button("Unlink") { Task { await thread.unlinkPullRequest(link) } }.buttonStyle(.borderless).font(.ui(.caption))
           }
         }
-        Button("Link pull request…") { linking = true }.buttonStyle(.borderless).font(.caption)
-        if let linkError { Text(linkError).font(.caption).foregroundStyle(.red) }
+        Button("Link pull request…") { linking = true }.buttonStyle(.borderless).font(.ui(.caption))
+        if let linkError { Text(linkError).font(.ui(.caption)).foregroundStyle(.red) }
         Divider()
         Text(model.files.isEmpty ? "No uncommitted changes" : "\(model.files.count) changed files")
-          .font(.subheadline)
+          .font(.ui(.subheadline))
         ScrollView {
           VStack(alignment: .leading, spacing: 2) {
             ForEach(model.files) { file in
               HStack {
-                Text(file.path).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                Text(file.path).font(.ui(.caption).monospaced()).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text("+\(file.insertions)").foregroundStyle(.green).font(.caption)
-                Text("−\(file.deletions)").foregroundStyle(.red).font(.caption)
+                Text("+\(file.insertions)").foregroundStyle(.green).font(.ui(.caption))
+                Text("−\(file.deletions)").foregroundStyle(.red).font(.ui(.caption))
               }
             }
           }
         }
-        .frame(maxHeight: 160)
+        .frame(maxHeight: Zoom.px(160))
         TextField("Commit message (generated when empty)", text: $message, axis: .vertical)
           .textFieldStyle(.roundedBorder).lineLimit(1...4)
         HStack {
@@ -277,13 +277,13 @@ struct SourceControlView: View {
         }
         .disabled(model.running)
         if !model.progress.isEmpty {
-          Text(model.progress.suffix(6).joined(separator: "\n")).font(.caption.monospaced()).foregroundStyle(.secondary)
+          Text(model.progress.suffix(6).joined(separator: "\n")).font(.ui(.caption).monospaced()).foregroundStyle(.secondary)
         }
       }
-      if let error = model.error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+      if let error = model.error { Text(error).font(.ui(.caption)).foregroundStyle(.red).textSelection(.enabled) }
     }
-    .padding(12)
-    .frame(width: 460)
+    .padding(Zoom.px(12))
+    .frame(width: Zoom.px(460))
     .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } })) {
       if let reviewing {
         PullRequestDetailView(model: PullRequestModel(ref: reviewing, connection: thread.connection)) { self.reviewing = nil }
