@@ -374,9 +374,19 @@ struct ProvidersSettingsView: View {
       .containerRelativeFrame(.vertical) { height, _ in max(512, min(704, height - 176)) }
       .settingsCardStyle()
       SettingsErrorRow(model: model)
+      UsageProvidersSection(model: model)
+        .padding(.top, 22)
+      SettingsSection("Advanced") {
+        SettingsRow("Health check interval", description: "Refresh provider status, versions, and models in the background. Set to 0 to disable.") {
+          IntervalField(
+            model: model, seconds: SettingsPatch.intervalSeconds(model.serverSettings, "providerHealthRefreshInterval"),
+            patch: SettingsPatch.providerHealthInterval)
+        }
+      }
+      .padding(.top, 22)
     }
     .sheet(isPresented: $adding) {
-      AddProviderSheet(model: model, existing: Set(rows.map(\.id)).union((model.serverSettings["providerInstances"]?.object ?? [:]).keys)) { created in
+      AddProviderSheet(model: model) { created in
         adding = false
         if let created { selectedId = created }
       }
@@ -476,7 +486,7 @@ private struct ProviderListRow: View {
     let attention = key == .warning || key == .error
     HStack(spacing: 12) {
       HStack(alignment: .top, spacing: 12) {
-        ProviderMarkView(driver: row.driver).frame(width: 16, height: 16).frame(width: 20, height: 20)
+        ProviderInstanceMark(row: row).frame(width: 16, height: 16).frame(width: 20, height: 20)
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 8) {
             Text(row.name).font(Theme.Text.sm.weight(.medium)).foregroundStyle(Theme.foreground).lineLimit(1)
@@ -665,7 +675,7 @@ struct ProviderInstanceEditor: View {
     VStack(alignment: .leading, spacing: 24) {
       VStack(alignment: .leading, spacing: 10) {
         HStack(spacing: 8) {
-          ProviderMarkView(driver: row.driver).frame(width: 16, height: 16)
+          ProviderInstanceMark(row: row).frame(width: 16, height: 16)
           Text(row.name).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.7))
           Spacer(minLength: 0)
           if let badge = ProviderDriver.badge(row.driver) {
@@ -691,6 +701,9 @@ struct ProviderInstanceEditor: View {
         .padding(.horizontal, 16)
         SettingsCard {
           SettingsRow("Display name", stacked: true, status: { status(enabled: enabled) }) {
+            ProviderAccentColorControl(value: SettingsPatch.normalizedAccentColor(instance["accentColor"]?.string), delay: .milliseconds(120)) { hex in
+              save(SettingsPatch.accentColor(instance: row.instance, instanceId: row.id, hex: hex))
+            }
             SettingsTextField(value: instance["displayName"]?.string ?? "", placeholder: ProviderDriver.label(row.driver) ?? "Instance label", width: nil) {
               let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
               await upsert(instance.setting("displayName", trimmed.isEmpty ? nil : .string(trimmed)))
@@ -698,8 +711,9 @@ struct ProviderInstanceEditor: View {
           }
         }
       }
-      if !environmentFields.isEmpty {
+      if hasSetup || !environmentFields.isEmpty {
         SettingsSection("Setup") {
+          setup
           ForEach(environmentFields) { field in
             let variable = environment.first { $0["name"]?.string == field.key }
             SettingsRow(field.title, description: field.description, stacked: true) {
@@ -717,9 +731,19 @@ struct ProviderInstanceEditor: View {
         SettingsSection("Runtime") {
           SettingsRow("Driver", description: "This instance uses \(row.driver), which is not available in this build. Its configuration is preserved.")
         }
+      } else if codexManaged {
+        FoldedSection(title: "Runtime") {
+          CodexManagedRuntimeFields(model: model, instanceId: row.id, provider: row.live)
+        }
       } else if !fields.isEmpty {
         SettingsSection("Runtime") {
           ForEach(fields) { field in runtimeRow(field, config: instance["config"]) }
+          if row.driver == "acpRegistry", instance["config"]?["source"]?.string == "local" {
+            CommandArgumentsEditor(args: (instance["config"]?["commandArgs"]?.array ?? []).compactMap(\.string)) { args in
+              let config = (row.instance["config"] ?? [:]).setting("commandArgs", .array(args.map(JSON.string)))
+              save(SettingsPatch.providerInstance("upsert", instanceId: row.id, instance: row.instance.setting("config", config)))
+            }
+          }
         }
       }
       SettingsSection("Environment") {
@@ -736,6 +760,35 @@ struct ProviderInstanceEditor: View {
     }
   }
 
+  private var codexManaged: Bool { row.driver == "codex" && row.instance["config"]?["setupMode"]?.string == "managed" }
+
+  /// ProviderSettingsPanel.tsx `setup`: managed Codex, then in-app sign-in, then
+  /// Cursor's API-key note. Antigravity's installer is not ported.
+  private var hasSetup: Bool {
+    guard row.driver != "antigravity" else { return false }
+    let setup = row.live?["setup"]
+    return codexManaged || setup?["canAuthenticate"]?.bool == true
+      || (row.live?["driver"]?.string == "acpRegistry" && row.live?["installed"]?.bool == true)
+      || (row.driver == "cursor" && setup?["canAuthenticate"]?.bool == false)
+  }
+
+  @ViewBuilder private var setup: some View {
+    let live = row.live
+    if row.driver == "antigravity" {
+      EmptyView()
+    } else if codexManaged {
+      if live?["setup"]?["canAuthenticate"]?.bool == true {
+        CodexManagedSetup(model: model, instanceId: row.id, provider: live, enabled: row.enabled)
+      } else {
+        SettingsRow("ChatGPT account", description: "Preparing sign-in.")
+      }
+    } else if let live, live["setup"]?["canAuthenticate"]?.bool == true || (live["driver"]?.string == "acpRegistry" && live["installed"]?.bool == true) {
+      ProviderAuthSection(model: model, instanceId: row.id, provider: live)
+    } else if row.driver == "cursor", live?["setup"]?["canAuthenticate"]?.bool == false {
+      SettingsRow("Cursor account", description: "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.")
+    }
+  }
+
   @ViewBuilder private func status(enabled: Bool) -> some View {
     let live = row.live
     let summary = ProviderStatus.summary(live, enabled: enabled)
@@ -744,7 +797,7 @@ struct ProviderInstanceEditor: View {
       if let dot { Circle().fill(dot).frame(width: 6, height: 6) }
       if enabled, live?["auth"]?["status"]?.string == "authenticated", let email = live?["auth"]?["email"]?.string, !email.isEmpty {
         Text("Authenticated as")
-        RedactedText(value: email)
+        RedactedEmail(value: email)
         if let label = live?["auth"]?["label"]?.string ?? live?["auth"]?["type"]?.string { Text("· \(label)") }
       } else {
         Text(summary.headline)
@@ -799,18 +852,6 @@ private struct SecretFieldControl: View {
         SettingsIconButton(icon: "xmark", label: "Clear \(field.title)", destructive: true) { Task { await commit("") } }
       }
     }
-  }
-}
-
-/// Blurred until clicked (RedactedSensitiveText.tsx).
-private struct RedactedText: View {
-  let value: String
-  @State private var revealed = false
-
-  var body: some View {
-    Text(value).lineLimit(1).blur(radius: revealed ? 0 : 3.5)
-      .onTapGesture { revealed.toggle() }
-      .help(revealed ? "Click to hide email" : "Click to reveal email")
   }
 }
 
@@ -963,70 +1004,6 @@ struct ProviderModelsSection: View {
   private func save(_ payload: JSON) { Task { await model.updateSettings(payload) } }
 }
 
-/// AddProviderInstanceDialog, without the ACP Registry search wizard.
-private struct AddProviderSheet: View {
-  let model: AppModel
-  let existing: Set<String>
-  let done: (String?) -> Void
-  @State private var driver = "codex"
-  @State private var label = ""
-  @State private var saving = false
-
-  /// `deriveInstanceId` plus `deriveAvailableInstanceId`'s `_2`, `_3` suffixes.
-  private var instanceId: String {
-    let slug = label.lowercased().replacing(/[^a-z0-9]+/, with: "_").trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-    guard !slug.isEmpty else { return "" }
-    let base = "\(driver)_\(slug.prefix(48))"
-    guard existing.contains(base) else { return base }
-    var suffix = 2
-    while existing.contains("\(base.prefix(64 - "_\(suffix)".count))_\(suffix)") { suffix += 1 }
-    return "\(base.prefix(64 - "_\(suffix)".count))_\(suffix)"
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("Add provider").font(.headline)
-      SettingsCard {
-        SettingsRow("Provider") {
-          Picker("Provider", selection: $driver) {
-            ForEach(ProviderDriver.order.filter { $0 != "acpRegistry" }, id: \.self) { Text(ProviderDriver.label($0) ?? $0).tag($0) }
-          }
-          .settingsPicker()
-        }
-        SettingsRow("Label", description: instanceId.isEmpty ? "Names this instance, for example Work." : "Instance ID: \(instanceId)") {
-          TextField("", text: $label, prompt: Text("Work")).textFieldStyle(.roundedBorder).frame(width: 200)
-        }
-      }
-      HStack {
-        Spacer()
-        Button("Cancel") { done(nil) }.keyboardShortcut(.cancelAction)
-        Button("Add provider") { Task { await save() } }
-          .keyboardShortcut(.defaultAction)
-          .disabled(instanceId.isEmpty || saving)
-      }
-    }
-    .padding(20)
-    .frame(width: 460)
-  }
-
-  private func save() async {
-    let id = instanceId
-    saving = true
-    var config: [String: JSON] = [:]
-    if driver == "codex" { config["setupMode"] = "existing" }
-    // `withClaudeAccountDirectory`: a new Claude account shares conversations with the default home.
-    if driver == "claudeAgent" { config["shadowHomePath"] = .string("~/.claude-t3/\(id)") }
-    var instance: [String: JSON] = [
-      "driver": .string(driver), "enabled": true,
-      "displayName": .string(label.trimmingCharacters(in: .whitespacesAndNewlines)),
-    ]
-    if !config.isEmpty { instance["config"] = .object(config) }
-    await model.updateSettings(SettingsPatch.providerInstance("create", instanceId: id, instance: .object(instance)))
-    saving = false
-    done(model.actionError == nil ? id : nil)
-  }
-}
-
 /// `Button size="icon-xs" variant="ghost-muted"`.
 struct SettingsIconButton: View {
   let icon: String
@@ -1078,5 +1055,48 @@ struct SettingsGhostButton<Label: View>: View {
 extension SettingsGhostButton where Label == Text {
   init(title: String, action: @escaping () -> Void) {
     self.init(icon: nil, action: action) { Text(title) }
+  }
+}
+
+/// An instance's mark: a registry agent's icon for ACP Registry instances, with
+/// the accent color's initials badge when one is set.
+private struct ProviderInstanceMark: View {
+  let row: ProviderInstanceRow
+
+  var body: some View {
+    let config = row.instance["config"]
+    let registry = row.driver == "acpRegistry" && config?["source"]?.string != "local"
+    let agentId = config?["agentId"]?.string ?? ""
+    let icon = AcpRegistrySearch.officialIconURL(config?["registryIconUrl"]?.string)
+      ?? (agentId.wholeMatch(of: /[a-z0-9][a-z0-9._-]*/) != nil
+        ? URL(string: "https://cdn.agentclientprotocol.com/registry/v1/latest/\(agentId).svg") : nil)
+    Group {
+      if registry, let icon { AcpAgentIcon(url: icon) } else { ProviderMarkView(driver: row.driver) }
+    }
+    .overlay(alignment: .bottomTrailing) {
+      if let accent = SettingsPatch.normalizedAccentColor(row.instance["accentColor"]?.string) {
+        ProviderAccentBadge(name: row.name, hex: accent)
+      }
+    }
+  }
+}
+
+/// FoldedSettingsSection: a section that starts collapsed behind its title.
+private struct FoldedSection<Content: View>: View {
+  let title: String
+  @ViewBuilder let content: Content
+  @State private var open = false
+
+  var body: some View {
+    if open {
+      SettingsSection(title) { toggle } content: { content }
+    } else {
+      HStack { Text(title).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.7)); Spacer(); toggle }
+        .frame(minHeight: 28).padding(.horizontal, 16)
+    }
+  }
+
+  private var toggle: some View {
+    SettingsIconButton(icon: open ? "chevron.up" : "chevron.down", label: open ? "Hide \(title)" : "Show \(title)") { open.toggle() }
   }
 }
