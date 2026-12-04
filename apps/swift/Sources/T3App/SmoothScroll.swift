@@ -2,9 +2,11 @@ import AppKit
 import WebKit
 
 /// Mouse-wheel notches glide like Chromium's smooth scrolling instead of
-/// jumping: each notch becomes a short ease-out run of phased pixel scroll
-/// events, so SwiftUI sees the same "interacting" phase a trackpad produces.
-/// Trackpads and momentum already send precise deltas and pass through.
+/// jumping: each notch becomes a short ease-out run of precise pixel scroll
+/// events. They carry no phase: a native NSScrollView with responsive
+/// scrolling tracks a phased gesture from the window server and ignores
+/// synthesized follow-ups. Trackpads and momentum already send precise deltas
+/// and pass through.
 @MainActor final class SmoothWheelScroller {
   static let shared = SmoothWheelScroller()
   /// Chromium's pixels per Cocoa line tick.
@@ -15,7 +17,6 @@ import WebKit
   private weak var target: NSScrollView?
   private var remaining: CGFloat = 0
   private var carry: CGFloat = 0
-  private var started = false
 
   func install() {
     guard monitor == nil else { return }
@@ -45,21 +46,18 @@ import WebKit
   private func tick() {
     let step = abs(remaining) < 1 ? remaining : remaining * 0.2
     remaining -= step
-    send(step, phase: started ? .changed : .began)
-    started = true
+    send(step)
     if abs(remaining) < 0.5 { finish() }
   }
 
   private func finish() {
     timer?.invalidate()
     timer = nil
-    if started { send(0, phase: .ended) }
-    started = false
     remaining = 0
     carry = 0
   }
 
-  private func send(_ delta: CGFloat, phase: CGScrollPhase) {
+  private func send(_ delta: CGFloat) {
     guard let target else { return }
     let total = delta + carry
     let pixels = total.rounded(.towardZero)
@@ -69,7 +67,6 @@ import WebKit
         scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(pixels), wheel2: 0, wheel3: 0)
     else { return }
     event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-    event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
     if let ns = NSEvent(cgEvent: event) { target.scrollWheel(with: ns) }
   }
 

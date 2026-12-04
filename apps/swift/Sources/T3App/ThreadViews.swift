@@ -23,10 +23,8 @@ struct ThreadView: View {
   /// measures every row above the viewport, so long threads open in time
   /// proportional to their length; a window keeps that work constant.
   @State private var window = ThreadView.page
-  /// Follow streamed growth only while the reader is at the bottom, so scrolling
-  /// up to read earlier output is never yanked back down.
-  @State private var atBottom = true
-  @State private var scrollPhase = ScrollPhase.idle
+  @State private var reveal: TranscriptTable.Reveal?
+  @Environment(\.rpcConnection) private var connection
   @State private var diffTarget: DiffTarget?
   @State private var restoring: (checkpointId: String, files: Bool)?
   /// Folded turns the reader opened. Closed folds never build their rows.
@@ -46,8 +44,46 @@ struct ThreadView: View {
     }
   }
 
-  /// The transcript's last row: the working row while a run is active.
-  private var bottomId: String? { model.running ? WorkingRow.id : model.timeline.last?.id }
+  /// The transcript's rows, each with versions so the table re-renders and
+  /// re-measures only the rows that changed.
+  private var entries: [TranscriptTable.Entry] {
+    var entries: [TranscriptTable.Entry] = []
+    if model.timeline.count > window || model.hasMoreHistory {
+      entries.append(.init(id: TranscriptTable.loaderId, version: 0, sizeVersion: 0) {
+        AnyView(ProgressView().controlSize(.small).frame(maxWidth: .infinity))
+      })
+    }
+    let (running, hasWorktree) = (model.running, model.hasWorktree)
+    for item in items {
+      if let fold = item.fold {
+        let open = expanded.contains(item.id)
+        let version = Self.hash(fold.label, open)
+        entries.append(.init(id: item.id, version: version, sizeVersion: version) {
+          AnyView(TurnFoldRow(label: fold.label, expanded: open) {
+            if expanded.remove(item.id) == nil { expanded.insert(item.id) }
+          })
+        })
+      } else if let row = item.row {
+        let selectable = selectableRow == row.id
+        let size = Self.hash(row.revision, row.kind, row.title, row.streaming, running, hasWorktree)
+        entries.append(.init(id: row.id, version: Self.hash(size, selectable), sizeVersion: size) {
+          AnyView(
+            rowView(row)
+              .environment(\.transcriptSelectable, selectable)
+              .onHover { if $0, selectableRow != row.id { selectableRow = row.id } })
+        })
+      }
+    }
+    if model.running {
+      let version = Self.hash(model.runStartedAt)
+      entries.append(.init(id: WorkingRow.id, version: version, sizeVersion: version) {
+        AnyView(WorkingRow(startedAt: model.runStartedAt))
+      })
+    }
+    return entries
+  }
+
+  private static func hash(_ values: AnyHashable...) -> Int { values.hashValue }
 
   /// The details card floats over the transcript's right edge, as on the web;
   /// when the window is too narrow for both, the lane shifts left to clear it.
@@ -62,87 +98,27 @@ struct ThreadView: View {
   var body: some View {
     VStack(spacing: 0) {
       if finding { findBar }
-      ScrollViewReader { proxy in
-        ScrollView {
-          // Not lazy: a lazy stack places rows by estimated heights, and with
-          // selectable text it can leave the bottom blank until the reader
-          // scrolls. The window above bounds how many rows this lays out.
-          VStack(alignment: .leading, spacing: Zoom.px(16)) {
-            if model.timeline.count > window || model.hasMoreHistory {
-              ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-                .onAppear {
-                  let anchor = model.timeline.suffix(window).first?.id
-                  Task {
-                    // Everything loaded is already on screen: page in older history.
-                    if model.timeline.count <= window { await model.loadEarlier() }
-                    window += ThreadView.page
-                    if let anchor { proxy.scrollTo(anchor, anchor: .top) }
-                  }
-                }
-            }
-            ForEach(items) { item in
-              if let fold = item.fold {
-                TurnFoldRow(label: fold.label, expanded: expanded.contains(item.id)) {
-                  if expanded.remove(item.id) == nil { expanded.insert(item.id) }
-                }
-                .id(item.id)
-              } else if let row = item.row {
-                rowView(row).id(row.id)
-                  .environment(\.transcriptSelectable, selectableRow == row.id)
-                  .onHover { if $0, selectableRow != row.id { selectableRow = row.id } }
-              }
-            }
-            if model.running { WorkingRow(startedAt: model.runStartedAt).id(WorkingRow.id) }
-          }
-          .frame(maxWidth: Theme.chatContentMaxWidth)
-          .padding(.horizontal, Zoom.px(24))
-          .padding(.vertical, Zoom.px(20))
-          .frame(maxWidth: .infinity)
-          .padding(.trailing, detailsInset)
+      TranscriptTable(
+        entries: entries,
+        layout: TranscriptTable.Layout(
+          maxWidth: Theme.chatContentMaxWidth, gutter: Zoom.px(24), trailingInset: detailsInset,
+          spacing: Zoom.px(16), verticalPadding: Zoom.px(20), zoom: Zoom.shared.factor),
+        reveal: reveal, connection: connection
+      ) {
+        Task {
+          // Everything loaded is already on screen: page in older history.
+          if model.timeline.count <= window { await model.loadEarlier() }
+          window += ThreadView.page
         }
-        .defaultScrollAnchor(.bottom)
-        // A lazy stack that grows from empty under a bottom anchor keeps an offset
-        // from estimated row heights and can show blank space until the reader
-        // scrolls. A fresh scroll view per load lays out with the rows present.
-        .id(model.timeline.isEmpty)
-        // Scroll after layout: the new rows have no frames during this update.
-        .onChange(of: model.timeline.last?.id) { previous, last in
-          guard previous != nil, let last else { return }
-          DispatchQueue.main.async { proxy.scrollTo(bottomId ?? last, anchor: .bottom) }
-        }
-        .onChange(of: found.entryId) { _, entry in
-          guard let entry else { return }
-          let folded = model.timeline.first { $0.fold?.hidden.contains { $0.id == entry } == true }
-          if let folded { expanded.insert(folded.id) }
-          guard let position = model.timeline.firstIndex(where: { $0.id == (folded?.id ?? entry) }) else { return }
-          window = max(window, model.timeline.count - position)
-          DispatchQueue.main.async { proxy.scrollTo(entry, anchor: .center) }
-        }
-        // Also scrolls after the first load: the lazy stack can report the
-        // bottom from estimated heights while it has not built those rows.
-        .onChange(of: model.rows.last?.revision) {
-          guard atBottom, let last = bottomId else { return }
-          DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) }
-        }
-        .onScrollPhaseChange { _, phase in scrollPhase = phase }
-        // Only the reader's own scrolling stops following. Streamed growth and
-        // the lazy stack re-estimating row heights also move the bottom edge
-        // out of view; while following, those scroll back down.
-        .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
-          ScrollMetrics(
-            height: geometry.contentSize.height, maxY: geometry.visibleRect.maxY,
-            atBottom: geometry.visibleRect.maxY >= geometry.contentSize.height - 48)
-        } action: { _, new in
-          Debug.trace("scroll height \(Int(new.height)) maxY \(Int(new.maxY)) atBottom \(new.atBottom) following \(atBottom) phase \(scrollPhase)")
-          if new.atBottom {
-            atBottom = true
-          } else if scrollPhase == .interacting || scrollPhase == .decelerating {
-            atBottom = false
-          } else if atBottom {
-            if let last = bottomId { proxy.scrollTo(last, anchor: .bottom) }
-          }
-        }
-        .task { await Debug.scriptedScroll() }
+      }
+      .task { await Debug.scriptedScroll() }
+      .onChange(of: found.entryId) { _, entry in
+        guard let entry else { return }
+        let folded = model.timeline.first { $0.fold?.hidden.contains { $0.id == entry } == true }
+        if let folded { expanded.insert(folded.id) }
+        guard let position = model.timeline.firstIndex(where: { $0.id == (folded?.id ?? entry) }) else { return }
+        window = max(window, model.timeline.count - position)
+        reveal = TranscriptTable.Reveal(id: entry, serial: (reveal?.serial ?? 0) + 1)
       }
       .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
       .overlay(alignment: .topTrailing) {
@@ -319,12 +295,6 @@ struct ThreadView: View {
       RowView(row: row)
     }
   }
-}
-
-struct ScrollMetrics: Equatable {
-  let height: CGFloat
-  let maxY: CGFloat
-  let atBottom: Bool
 }
 
 /// The web header has no glass capsules around its breadcrumb and toggles.
