@@ -8,6 +8,7 @@ struct UsageProvidersSection: View {
   @State private var adding = false
   @State private var updatingCursor = false
   @State private var removing: (id: String, label: String)?
+  @State private var confirmingRemoval = false
 
   var body: some View {
     let sources = (model.serverSettings["usageLimitSources"]?.object ?? [:]).sorted { $0.key < $1.key }
@@ -40,7 +41,10 @@ struct UsageProvidersSection: View {
             label,
             description: "CLI Proxy\(source["enabled"]?.bool == false ? " · Disabled" : "")\(label != url ? " · \(url)" : "")"
           ) {
-            Button("Remove") { removing = (id, label) }.buttonStyle(.borderless).controlSize(.small)
+            Button("Remove") {
+              removing = (id, label)
+              confirmingRemoval = true
+            }.buttonStyle(.borderless).controlSize(.small)
           }
         }
       }
@@ -48,14 +52,13 @@ struct UsageProvidersSection: View {
     .sheet(isPresented: $adding) { AddUsageHubSheet(model: model) { adding = false } }
     .alert(
       "Remove \(removing?.label ?? "")?",
-      isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
-    ) {
+      isPresented: $confirmingRemoval, presenting: removing
+    ) { removing in
       Button("Cancel", role: .cancel) {}
       Button("Remove hub", role: .destructive) {
-        guard let id = removing?.id else { return }
-        Task { await model.updateSettings(SettingsPatch.removeUsageLimitSource(id)) }
+        Task { await model.updateSettings(SettingsPatch.removeUsageLimitSource(removing.id)) }
       }
-    } message: {
+    } message: { _ in
       Text(
         "The hub's management key is deleted from this server. Its accounts leave the Limits view; the hub itself is untouched. Add it again with the URL and key to bring them back."
       )

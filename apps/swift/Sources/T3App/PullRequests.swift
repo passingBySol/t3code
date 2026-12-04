@@ -129,8 +129,6 @@ struct PullRequestDetailView: View {
   var initialTab = Tab.conversation
   let close: () -> Void
   @State private var tab = Tab.conversation
-  @State private var draft = ""
-  @State private var verdict = "comment"
 
   enum Tab: String, CaseIterable { case conversation = "Conversation", checks = "Checks", files = "Files", guide = "Guide" }
 
@@ -259,7 +257,7 @@ struct PullRequestDetailView: View {
           .padding(Zoom.px(10))
           .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Zoom.px(8)))
         }
-        if model.canComment || !model.verdicts.isEmpty { composer }
+        if model.canComment || !model.verdicts.isEmpty { PullRequestCommentComposer(model: model) }
       }
       .padding()
     }
@@ -306,37 +304,6 @@ struct PullRequestDetailView: View {
         body: commit["messageHeadline"]?.string ?? "", date: Self.date(date))))
     }
     return entries.sorted { $0.0 < $1.0 }.map(\.1)
-  }
-
-  private var composer: some View {
-    VStack(alignment: .leading, spacing: Zoom.px(8)) {
-      TextEditor(text: $draft)
-        .font(.ui(.body))
-        .frame(minHeight: Zoom.px(80))
-        .overlay { RoundedRectangle(cornerRadius: Zoom.px(6)).stroke(.quaternary) }
-      HStack {
-        if !model.verdicts.isEmpty {
-          Picker("Review", selection: $verdict) {
-            Text("Comment only").tag("comment")
-            ForEach(model.verdicts.filter { $0 != "comment" }, id: \.self) { verdict in
-              Text(verdict == "approve" ? "Approve" : "Request changes").tag(verdict)
-            }
-          }
-          .fixedSize()
-        }
-        Spacer()
-        Button(verdict == "comment" ? "Comment" : "Submit review") {
-          let text = draft
-          Task {
-            let done =
-              verdict == "comment" && model.canComment
-              ? await model.comment(text) : await model.review(verdict: verdict, body: text)
-            if done { draft = "" }
-          }
-        }
-        .disabled(model.busy || (verdict == "comment" && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-      }
-    }
   }
 
   private var checks: some View {
@@ -587,6 +554,44 @@ struct PullRequestsView: View {
   }
 }
 
+/// The comment and review box, apart so typing re-renders only this view, not the conversation.
+private struct PullRequestCommentComposer: View {
+  let model: PullRequestModel
+  @State private var draft = ""
+  @State private var verdict = "comment"
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Zoom.px(8)) {
+      TextEditor(text: $draft)
+        .font(.ui(.body))
+        .frame(minHeight: Zoom.px(80))
+        .overlay { RoundedRectangle(cornerRadius: Zoom.px(6)).stroke(.quaternary) }
+      HStack {
+        if !model.verdicts.isEmpty {
+          Picker("Review", selection: $verdict) {
+            Text("Comment only").tag("comment")
+            ForEach(model.verdicts.filter { $0 != "comment" }, id: \.self) { verdict in
+              Text(verdict == "approve" ? "Approve" : "Request changes").tag(verdict)
+            }
+          }
+          .fixedSize()
+        }
+        Spacer()
+        Button(verdict == "comment" ? "Comment" : "Submit review") {
+          let text = draft
+          Task {
+            let done =
+              verdict == "comment" && model.canComment
+              ? await model.comment(text) : await model.review(verdict: verdict, body: text)
+            if done { draft = "" }
+          }
+        }
+        .disabled(model.busy || (verdict == "comment" && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+      }
+    }
+  }
+}
+
 /// `T3_OPEN_PR=<projectId>|<host>|<repository>|<number>` (+ `T3_PR_TAB`)
 /// opens one pull request's detail at launch, for scripted checks.
 struct ScriptedPullRequest: ViewModifier {
@@ -601,8 +606,8 @@ struct ScriptedPullRequest: ViewModifier {
         guard parts.count == 4, let number = Int(parts[3]) else { return }
         ref = PullRequestRef(projectId: parts[0], host: parts[1], repository: parts[2], number: number)
       }
-      .sheet(isPresented: Binding(get: { ref != nil }, set: { if !$0 { ref = nil } })) {
-        if let ref, let connection = model?.viewConnection {
+      .sheet(item: $ref) { ref in
+        if let connection = model?.viewConnection {
           PullRequestDetailView(
             model: PullRequestModel(ref: ref, connection: connection),
             initialTab: PullRequestDetailView.Tab(rawValue: Debug.environment["T3_PR_TAB"] ?? "") ?? .conversation
