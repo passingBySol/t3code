@@ -68,13 +68,15 @@ Legend: [x] done and verified · [~] partial · [ ] not started
 - [x] Status dots (working, approval, input, waiting, failed, usage limit) and unread completions; status rules parity-tested
 - [x] Drag to reorder pinned and active threads (`planPinnedReorder` port, fuzz-tested: `node harness/gen-order.ts` + `t3-parity order`; active reorder gated on `threadActiveReorder`)
 - [x] Working shelf (General settings), parity-tested
+- [x] ↑/↓ open the previous / next visible thread once a row is clicked; in the search field they walk the matches, Enter keeps the one opened, Escape clears (scripted keys via `T3_INPUT`)
 - [x] Project grouping across environments and checkouts (repository / repository path / separate, Settings → General): `buildProjectGroups` port, fuzz-tested (`node harness/gen-grouping.ts` + `t3-parity grouping`), verified live. Not yet: per-project grouping overrides
 - [x] Add (folder picker on a local server, typed path on a remote one), rename, remove projects — verified live
 
 ## Thread view
 
 - [x] Transcript: user, assistant (block markdown), reasoning, commands, tools, file changes, checkpoints, errors
-- [x] Live streaming, bottom-follow only when at bottom
+- [x] Live streaming follows the bottom until the reader scrolls up (wheel or trackpad), and resumes once they scroll back down; verified with a Fake Codex stream and scripted wheel events (`T3_SCROLL_UP_AFTER`)
+- [x] "Working for 12s" row while a run is active (ticks once a second while on screen)
 - [x] Windowed rendering (60 rows, grows on scroll-up)
 - [x] Expandable command output (`subscribeCommandOutput`); terminal model ported from shared/terminalOutput.ts, fuzz-tested (`t3-parity terminal`); colours not rendered yet
 - [x] Diffs per turn (click a checkpoint) and full thread (toolbar), verified live
@@ -93,11 +95,13 @@ Legend: [x] done and verified · [~] partial · [ ] not started
 - [x] Attachments: images (≤10 MB) and files (≤50 MB) by picker, drop or paste, uploaded through signed URLs (`attachments.createUploadUrl`), with image thumbnails and file chips on sent messages (`assets.createUrl`); upload and preview verified live (paste not exercised by tests)
 - [x] Queue: queue while running (⌥⌘↩), edit, reorder, cancel, steer now, resume a held queue; state derivation parity-tested, operations verified live
 - [x] Past-prompt completion (Tab) and ⌃R history search, @ file mentions (`projects.searchEntries`), $ skills and / commands from the provider, `!command` shell runs (verified live). History ranking is simpler than the web's fuzzy scorer
+- [~] Saved prompts: "Saved N" tab on the composer (`promptStash.subscribe`), restore into the composer, delete, ⌘S saves the typed prompt (verified live). Not yet: stashing attachments and context records, copying to another environment, the web's tasks badge in the same dock
 - [x] Model options (select / boolean descriptors: reasoning effort, fast mode, …), schema-checked and verified live
 
 ## App
 
 - [~] Settings window (⌘,): General (working shelf, notifications, new-thread model / permissions / workspace / submodules, usage-limit switches, auto-settle, streaming, background activity, update checks, text generation model), Appearance, Providers (status, enable/disable, binary path, refresh, model favorites / hidden / custom models), Source control (tools, GitHub accounts and token, auto-pull, merge method, branch naming, writing style, writer model, review guides), Projects (name, per-project model and workspace), Integrations (agent browser access), Usage, Scheduled tasks, Connections, Storage, Diagnostics (processes, resource peak, traces, OpenTelemetry export), Server — payloads schema-checked (`t3-parity settings-patches`), verified live. Keybindings. Not yet: Git fetch interval is read-only (server bug: Duration patches return a Defect), client-only settings (project sort, timestamps, archive/delete confirmations, PR links in app), Swift new-thread drafts still ignore the global default model / permissions
+- [x] View → Zoom In (⌘= / ⌘+), Zoom Out (⌘-), Actual Size (⌘0): Chromium's ±0.5 zoom levels (factor 1.2^level, 53%–299%), persisted. Fonts, radii, the chat lane and the main views' metrics scale and re-lay out crisply (`Zoom` in `Theme.swift`). Settings pages scale their text only, and the terminal and browser panels keep their own size
 - [x] ⌘K palette (titles, message search, actions incl. pull requests); shortcuts come from the server's keybindings (new thread, palette, terminal, find, stop, prompt history, previous / next / jump-to thread, settle, pin), and Settings → Keybindings re-records or removes any binding, conditional ones included (verified live)
 - [x] Notifications (completed, approval needed, input needed, failed, usage limit) with the web coordinator's rules, Dock badge for threads needing attention; click opens the thread. Requires the app bundle (`scripts/bundle.sh`)
 - [~] Terminal (⌘J): per-thread shell via `terminal.attach` / write / clear / restart / close, emulated by SwiftTerm (the web uses ghostty-wasm) with resize, so full-screen TUIs work (`top` verified live). Browser panel (⇧⌘J): per-thread tabs from `preview.list` + `subscribePreviewEvents`; this Mac hosts its own tabs in WKWebView and reports `preview.reportStatus`; agent tabs run in the server's browser and are watched read-only over `/api/preview-stream/ws`; tabs another client or agent opens reveal the panel (schema-checked, verified live). Not yet: taking control of server tabs, localhost forwarding for remote environments, zoom / viewport / appearance, profiles, recording, element picking
