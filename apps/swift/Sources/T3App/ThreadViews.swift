@@ -54,7 +54,7 @@ struct ThreadView: View {
     // The lane centers in what's left after the inset, so clearing the card
     // takes twice the overlap, capped where the lane starts to shrink instead.
     let clearance = ThreadDetailsPanel.width + Zoom.px(24)
-    return min(clearance, max(0, Theme.chatContentMaxWidth + 2 * clearance - width))
+    return min(clearance, max(0, min(width, Theme.chatContentMaxWidth) + 2 * clearance - width))
   }
 
   var body: some View {
@@ -615,7 +615,13 @@ struct ArchivedThreadsView: View {
                       close()
                     }
                     Button("Unarchive") { Task { await model.perform(.unarchive, threadId: thread.threadId) } }
-                    Button("Delete…", role: .destructive) { deleting = thread }
+                    Button(ClientSettings.confirmThreadDelete ? "Delete…" : "Delete", role: .destructive) {
+                      if ClientSettings.confirmThreadDelete {
+                        deleting = thread
+                      } else {
+                        Task { await model.perform(.delete, threadId: thread.threadId) }
+                      }
+                    }
                   }
                   .buttonStyle(.borderless)
                 }

@@ -4,25 +4,22 @@ import SwiftUI
 /// The web client's default theme tokens (apps/web/src/index.css), light and
 /// dark, so the native views match the web and desktop apps.
 enum Theme {
-  static let background = adaptive(light: 0xFCFCFC, dark: 0x0A0A0A)
-  static let foreground = adaptive(light: 0x27272A, dark: 0xF5F5F5)
-  static let card = adaptive(light: 0xFFFFFF, dark: 0x111111)
-  static let sidebar = adaptive(light: 0xFAFAFA, dark: 0x111111)
-  static let muted = adaptive(light: 0xFAFAFA, dark: 0x161616)
-  static let mutedForeground = adaptive(light: 0x71717A, dark: 0x8A8A8A)
-  static let accent = adaptive(light: 0xF4F4F5, dark: 0x1A1A1A)
-  static let border = adaptive(light: 0xE4E4E7, dark: 0x1F1F1F)
-  static let input = adaptive(light: 0xD4D4D8, dark: 0x2A2A2A)
-  static let primary = adaptive(light: 0x2D50D6, dark: 0x3F66E6)
+  static var background: Color { ThemeStore.shared.tokens.background }
+  static var foreground: Color { ThemeStore.shared.tokens.foreground }
+  static var card: Color { ThemeStore.shared.tokens.card }
+  static var sidebar: Color { ThemeStore.shared.tokens.sidebar }
+  static var muted: Color { ThemeStore.shared.tokens.muted }
+  static var mutedForeground: Color { ThemeStore.shared.tokens.mutedForeground }
+  static var accent: Color { ThemeStore.shared.tokens.accent }
+  static var border: Color { ThemeStore.shared.tokens.border }
+  static var input: Color { ThemeStore.shared.tokens.input }
+  static var primary: Color { ThemeStore.shared.tokens.primary }
   static let success = Color(hex: 0x10B981)
-  static let warning = Color(hex: 0xF59E0B)
+  static var warning: Color { ThemeStore.shared.tokens.warning }
   static let info = Color(hex: 0x3B82F6)
-  static let error = adaptive(light: 0xEF4444, dark: 0xF15A5A)
-  /// `--sidebar-row-hover`. Light uses zinc-100: the web's zinc-25 assumes a
-  /// glass sidebar and is invisible on the opaque zinc-50 one.
-  static let sidebarRowHover = adaptive(light: 0xF4F4F5, dark: 0x1A1A1A)
-  /// `--sidebar-row-selected`: white in light, `--muted` in dark.
-  static let sidebarRowSelected = adaptive(light: 0xFFFFFF, dark: 0x161616)
+  static var error: Color { ThemeStore.shared.tokens.error }
+  static var sidebarRowHover: Color { ThemeStore.shared.tokens.sidebarRowHover }
+  static var sidebarRowSelected: Color { ThemeStore.shared.tokens.sidebarRowSelected }
 
   /// `--radius` and the derived `rounded-*` sizes.
   static var radius: CGFloat { Zoom.px(10) }
@@ -30,7 +27,7 @@ enum Theme {
   static var radiusLarge: CGFloat { Zoom.px(14) }
 
   /// `--chat-content-max-width` (46rem): the transcript and composer lane.
-  static var chatContentMaxWidth: CGFloat { Zoom.px(736) }
+  static var chatContentMaxWidth: CGFloat { Zoom.px(ThemeStore.shared.chatContentMaxWidth) }
   /// `--chat-composer-outline`: black 8% in light, white 5% in dark.
   static let composerOutline = Color(nsColor: NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua

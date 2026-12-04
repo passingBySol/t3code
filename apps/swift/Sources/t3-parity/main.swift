@@ -360,6 +360,24 @@ if arguments.first == "settings-patches" {
   exit(0)
 }
 
+// `t3-parity new-thread-defaults <cases.json>` resolves each case, for
+// harness/check-new-thread-defaults.ts.
+if arguments.first == "new-thread-defaults", arguments.count == 2 {
+  let cases = try JSON.parse(Data(contentsOf: URL(fileURLWithPath: arguments[1]))).array ?? []
+  let results = cases.map { input -> JSON in
+    let resolved = NewThreadDefaults.resolve(
+      settings: input["settings"] ?? .null, projectId: "project-1",
+      project: input["project"].flatMap { $0.isNull ? nil : $0 },
+      projectHasThreads: input["projectHasThreads"]?.bool ?? false, newProjectsRoot: input["newProjectsRoot"]?.string)
+    return [
+      "modelSelection": resolved.modelSelection ?? .null, "runtimeMode": .string(resolved.runtimeMode),
+      "envMode": .string(resolved.envMode),
+    ]
+  }
+  print(JSON.array(results).serialized())
+  exit(0)
+}
+
 // `t3-parity commands` prints every sidebar action command, for schema checks.
 if arguments.first == "commands" {
   let actions: [ThreadAction] = [

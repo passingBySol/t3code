@@ -332,36 +332,3 @@ extension EnvironmentValues {
   }
 }
 
-struct GeneralSettingsView: View {
-  let model: AppModel
-  @State private var workingShelf = ClientSettings.workingShelf
-  @State private var notifications = ClientSettings.notifications
-  @State private var grouping = ClientSettings.projectGrouping
-
-  var body: some View {
-    SettingsSection("This app") {
-      SettingsRow("Projects in the sidebar", description: "How projects from the same repository are grouped.") {
-        Picker("Projects in the sidebar", selection: $grouping) {
-          Text("Group by repository").tag("repository")
-          Text("Group by repository path").tag("repository_path")
-          Text("Keep separate").tag("separate")
-        }
-        .settingsPicker()
-        .onChange(of: grouping) { _, value in
-          ClientSettings.projectGrouping = value
-          model.refreshSidebar()
-        }
-      }
-      SettingsToggleRow("Working shelf", description: "Group threads an agent is working on into a Working shelf.", isOn: $workingShelf)
-        .onChange(of: workingShelf) { _, value in
-          ClientSettings.workingShelf = value
-          model.refreshSidebar()
-        }
-      SettingsToggleRow("Notifications", description: "Notify when a thread completes or needs you.", isOn: $notifications)
-        .onChange(of: notifications) { _, value in ClientSettings.notifications = value }
-    }
-    DesktopShellSettingsSections()
-    GeneralServerSettingsSections(model: model)
-    SettingsErrorRow(model: model)
-  }
-}

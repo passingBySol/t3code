@@ -24,9 +24,22 @@ struct ThreadDetailsPanel: View {
   @State private var showingGit = false
   @State private var showingSide = false
   @State private var showingPrevious = false
+  @State private var reviewing: PullRequestRef?
   @AppStorage("preferredEditor") private var preferredEditor = ""
 
   static var width: CGFloat { Zoom.px(280) }
+
+  /// openPullRequestLink.ts: in the app's review view unless the setting is
+  /// off or ⌘ is held; links the app cannot resolve open in the browser.
+  private func open(_ link: PullRequestLink) {
+    if ClientSettings.pullRequestLinksOpenInApp, !NSEvent.modifierFlags.contains(.command),
+      let key = ThreadCommands.pullRequestKey(link.url), let projectId = thread.projectId
+    {
+      reviewing = PullRequestRef(projectId: projectId, host: key.host, repository: key.repository, number: key.number)
+    } else if let url = URL(string: link.url) {
+      NSWorkspace.shared.open(url)
+    }
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -50,7 +63,7 @@ struct ThreadDetailsPanel: View {
           if let model = sourceControl() { SourceControlView(model: model, thread: thread) }
         }
         ForEach(thread.pullRequestLinks) { link in
-          PullRequestDetailsRow(link: link)
+          PullRequestDetailsRow(link: link) { open(link) }
         }
         DetailsRow(icon: "doc.badge.plus", title: "Changes", action: openChanges, trailing: {
           if let totals = git?.changeTotals {
@@ -80,6 +93,11 @@ struct ThreadDetailsPanel: View {
       git?.start()
     }
     .onDisappear { git?.stop() }
+    .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } })) {
+      if let reviewing {
+        PullRequestDetailView(model: PullRequestModel(ref: reviewing, connection: thread.connection)) { self.reviewing = nil }
+      }
+    }
   }
 
   private var editor: String? {
@@ -204,12 +222,11 @@ extension DetailsRow where Trailing == EmptyView {
 /// ThreadDetailsPrRow: state-coloured icon, title, then number and checks.
 private struct PullRequestDetailsRow: View {
   let link: PullRequestLink
+  let open: () -> Void
   @State private var hovering = false
 
   var body: some View {
-    Button {
-      if let url = URL(string: link.url) { NSWorkspace.shared.open(url) }
-    } label: {
+    Button(action: open) {
       HStack(alignment: .top, spacing: Zoom.px(10)) {
         Image(systemName: "arrow.triangle.pull").font(.scaled(13)).foregroundStyle(stateColor).frame(width: Zoom.px(16))
         VStack(alignment: .leading, spacing: Zoom.px(4)) {

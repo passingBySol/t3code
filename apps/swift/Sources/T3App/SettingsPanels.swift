@@ -388,6 +388,7 @@ struct IntegrationsSettingsView: View {
         "Agent browser access", description: "Allow agents to use the shared browser. Applies when an agent session next starts.",
         isOn: model.settingToggle("enableAgentBrowserAccess"))
     }
+    SettingsSection("Pull requests") { PullRequestLinksSettingRow() }
     SettingsErrorRow(model: model)
   }
 }

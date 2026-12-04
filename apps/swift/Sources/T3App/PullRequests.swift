@@ -435,7 +435,7 @@ struct PullRequestDetailView: View {
 
   static func date(_ iso: String) -> String {
     guard let ms = Sidebar.parse(iso) else { return iso }
-    return Date(timeIntervalSince1970: ms / 1000).formatted(date: .abbreviated, time: .shortened)
+    return ClientSettings.formatDateTime(Date(timeIntervalSince1970: ms / 1000))
   }
 }
 

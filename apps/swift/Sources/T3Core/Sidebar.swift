@@ -39,17 +39,21 @@ public enum Sidebar {
   /// Every environment's projects, grouped with `ProjectGrouping`.
   public static func shelves(
     environments: [(key: String, snapshot: JSON)], groupingMode: String, preferredEnvironment: String?, now: Date,
-    workingShelf: Bool
+    workingShelf: Bool, sortOrder: String = "updated_at"
   ) -> [ProjectShelves] {
     let projects = environments.flatMap { environment in
       (environment.snapshot["projects"]?.array ?? []).map { (environment: environment.key, project: $0) }
     }
     let groups = ProjectGrouping.groups(projects, mode: groupingMode, preferredEnvironment: preferredEnvironment)
-    return shelves(groups: groups, environments: environments, now: now, workingShelf: workingShelf)
+    return shelves(groups: groups, environments: environments, now: now, workingShelf: workingShelf, sortOrder: sortOrder)
   }
 
+  /// `sortOrder` is ClientSettings `sidebarProjectSortOrder`: `updated_at`
+  /// (latest user message), `created_at`, or `manual`, which keeps the
+  /// projection's order because this client has no project drag order yet.
   static func shelves(
-    groups: [ProjectGroup], environments: [(key: String, snapshot: JSON)], now: Date, workingShelf: Bool
+    groups: [ProjectGroup], environments: [(key: String, snapshot: JSON)], now: Date, workingShelf: Bool,
+    sortOrder: String = "updated_at"
   ) -> [ProjectShelves] {
     let nowMs = now.timeIntervalSince1970 * 1000
     var groupOf: [ProjectRef: String] = [:]
@@ -64,16 +68,21 @@ public enum Sidebar {
         if let key = groupOf[ref] { byGroup[key, default: []].append(SidebarThread(environment: environment.key, json: thread)) }
       }
     }
-    let sorted = groups.map { group -> (ProjectGroup, Double) in
+    let keyed = groups.map { group -> (ProjectGroup, Double) in
       let threads = byGroup[group.key] ?? []
       let project = group.representativeProject
+      let byCreation = sortOrder == "created_at"
       let timestamp =
         threads.isEmpty
-        ? (ms(project["updatedAt"]) ?? ms(project["createdAt"]) ?? -.infinity)
-        : threads.map { latestUserMessageTimestamp($0.json) }.max()!
+        ? (byCreation ? ms(project["createdAt"]) : ms(project["updatedAt"]) ?? ms(project["createdAt"])) ?? -.infinity
+        : threads.map {
+          byCreation
+            ? ms($0.json["createdAt"]) ?? ms($0.json["updatedAt"]) ?? -.infinity
+            : latestUserMessageTimestamp($0.json)
+        }.max()!
       return (group, timestamp)
     }
-    .sorted { left, right in
+    let sorted = sortOrder == "manual" ? keyed : keyed.sorted { left, right in
       if left.1 != right.1 { return left.1 > right.1 }
       let byTitle = compare(left.0.label, right.0.label)
       if byTitle != .orderedSame { return byTitle == .orderedAscending }

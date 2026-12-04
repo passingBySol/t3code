@@ -203,7 +203,9 @@ final class AppModel {
     didSet { keybindings = Keybinding.from(config) }
   }
   var keybindings: [Keybinding] = []
-  var serverSettings: JSON = .null
+  var serverSettings: JSON = .null {
+    didSet { ThemeStore.shared.adoptDefault(settings: serverSettings, environment: key) }
+  }
   /// Set while composing the first message of a new thread in this project.
   var draftProjectId: String?
   var draftSettings = ComposerSettings(modelSelection: .object([:]), runtimeMode: "full-access", interactionMode: "default")
@@ -274,6 +276,8 @@ final class AppModel {
         self?.providers = ProviderOption.catalog(config)
         self?.config = config
       }
+      // New-thread defaults and the environment's default theme read these.
+      if let settings = try? await connection.call("server.getSettings", payload: [:]) { self?.serverSettings = settings }
       do {
         var input: [String: JSON] = ["requestCompletionMarker": true]
         if let sequence = self?.shell.snapshot?["snapshotSequence"] { input["afterSequence"] = sequence }
@@ -366,11 +370,20 @@ final class AppModel {
     onActivate?()
     open(threadId: nil)
     draftProjectId = projectId
-    draftSettings = ComposerSettings.defaults(project: project(projectId), providers: providers)
-    draftUsesWorktree = project(projectId)?["defaultThreadEnvMode"]?.string == "worktree"
+    let defaults = newThreadDefaults(projectId: projectId)
+    draftSettings = ComposerSettings.defaults(defaults, providers: providers)
+    draftUsesWorktree = defaults.envMode == "worktree"
     draftBaseRef = nil
     draftBranches = []
     Task { await loadDraftBranches(projectId: projectId) }
+  }
+
+  /// Settings → General's new-thread defaults, with the project's overrides.
+  func newThreadDefaults(projectId: String) -> NewThreadDefaults {
+    NewThreadDefaults.resolve(
+      settings: serverSettings, projectId: projectId, project: project(projectId),
+      projectHasThreads: (shell.snapshot?["threads"]?.array ?? []).contains { $0["projectId"]?.string == projectId },
+      newProjectsRoot: config["newProjectsRoot"]?.string)
   }
 
   private func loadDraftBranches(projectId: String) async {
@@ -1385,7 +1398,7 @@ final class AppState {
     let preferred = current?.key
     let next = Sidebar.shelves(
       environments: live, groupingMode: ClientSettings.projectGrouping, preferredEnvironment: preferred, now: Date(),
-      workingShelf: ClientSettings.workingShelf
+      workingShelf: ClientSettings.workingShelf, sortOrder: ClientSettings.projectSortOrder
     ).map { shelves in
       let others = Set(shelves.members.map(\.environment)).subtracting([preferred ?? ""])
       return ProjectSection(

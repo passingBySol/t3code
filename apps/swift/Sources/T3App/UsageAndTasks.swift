@@ -258,7 +258,7 @@ struct ScheduledTaskForm: View {
       schedule = .object(fixed)
     default: schedule = ["type": "webhook"]
     }
-    let settings = ComposerSettings.defaults(project: model.project(projectId), providers: model.providers)
+    let settings = ComposerSettings.defaults(model.newThreadDefaults(projectId: projectId), providers: model.providers)
     var input: [String: JSON] = [
       "title": .string(title), "prompt": .string(prompt), "enabled": task["enabled"] ?? true, "schedule": schedule,
       "projectId": .string(projectId), "workspaceStrategy": task["workspaceStrategy"] ?? ["type": "root"],

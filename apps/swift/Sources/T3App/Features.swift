@@ -124,14 +124,17 @@ struct ComposerSettings: Equatable {
   }
 
   /// The project's default model, else the first ready provider's first model.
-  static func defaults(project: JSON?, providers: [ProviderOption]) -> ComposerSettings {
+  /// The resolved default model, unless its provider is gone; then the first ready one.
+  static func defaults(_ defaults: NewThreadDefaults, providers: [ProviderOption]) -> ComposerSettings {
     let fallback = providers.first(where: \.ready).flatMap { provider in
       provider.models.first.map { JSON.object(["instanceId": .string(provider.id), "model": .string($0.id)]) }
     }
-    let projectDefault = project?["defaultModelSelection"].flatMap { $0.isNull ? nil : $0 }
+    let configured = defaults.modelSelection.flatMap { selection in
+      providers.contains { $0.id == selection["instanceId"]?.string } ? selection : nil
+    }
     return ComposerSettings(
-      modelSelection: projectDefault ?? fallback ?? .object([:]),
-      runtimeMode: "full-access", interactionMode: "default")
+      modelSelection: configured ?? fallback ?? .object([:]),
+      runtimeMode: defaults.runtimeMode, interactionMode: "default")
   }
 
   init(modelSelection: JSON, runtimeMode: String, interactionMode: String) {

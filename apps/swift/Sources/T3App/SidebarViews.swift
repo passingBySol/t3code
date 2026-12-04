@@ -180,6 +180,7 @@ struct SidebarView: View {
   @State private var renaming: ThreadRow?
   @State private var renameText = ""
   @State private var deleting: ThreadRow?
+  @State private var confirming: ThreadActionConfirmation?
   @State private var showingArchived = false
   @State private var showingPullRequests = false
   @State private var addingProject = false
@@ -295,6 +296,17 @@ struct SidebarView: View {
       }
     } message: {
       Text("The thread and its history are removed. This cannot be undone.")
+    }
+    .confirmationDialog(
+      "\(confirming?.verb ?? "") “\(confirming?.title ?? "")”?",
+      isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })
+    ) {
+      Button(confirming?.verb ?? "Continue") {
+        if let ask = confirming {
+          Task { await state.environment(ask.environment)?.perform(ask.action, threadId: ask.threadId) }
+        }
+        confirming = nil
+      }
     }
   }
 
@@ -438,12 +450,26 @@ struct SidebarView: View {
       }
       Divider()
       action("Archive", .archive, thread)
-      Button("Delete…", role: .destructive) { deleting = thread }
+      Button(ClientSettings.confirmThreadDelete ? "Delete…" : "Delete", role: .destructive) {
+        if ClientSettings.confirmThreadDelete {
+          deleting = thread
+        } else {
+          Task { await state.environment(thread.environment)?.perform(.delete, threadId: thread.threadId) }
+        }
+      }
     }
   }
 
   private func action(_ title: String, _ action: ThreadAction, _ thread: ThreadRow) -> some View {
-    Button(title) { Task { await state.environment(thread.environment)?.perform(action, threadId: thread.threadId) } }
+    Button(title) {
+      if let ask = ThreadActionConfirmation.needed(
+        for: action, title: thread.title, environment: thread.environment, threadId: thread.threadId)
+      {
+        confirming = ask
+      } else {
+        Task { await state.environment(thread.environment)?.perform(action, threadId: thread.threadId) }
+      }
+    }
   }
 
   /// The section with only threads whose title matches the query, or nil when none do.
