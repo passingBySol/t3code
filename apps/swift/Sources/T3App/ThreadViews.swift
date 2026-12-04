@@ -86,13 +86,18 @@ struct ThreadView: View {
           .padding(.trailing, detailsInset)
         }
         .defaultScrollAnchor(.bottom)
-        // The bottom anchor places the first load; follow only items that
-        // arrive later, so opening a thread lays out once.
+        // A lazy stack that grows from empty under a bottom anchor keeps an offset
+        // from estimated row heights and can show blank space until the reader
+        // scrolls. A fresh scroll view per load lays out with the rows present.
+        .id(model.timeline.isEmpty)
+        // Scroll after layout: the new rows have no frames during this update.
         .onChange(of: model.timeline.last?.id) { previous, last in
-          if previous != nil, let last { proxy.scrollTo(last, anchor: .bottom) }
+          guard previous != nil, let last else { return }
+          DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) }
         }
         .onChange(of: model.rows.last?.revision) {
-          if atBottom, let last = model.timeline.last?.id { proxy.scrollTo(last, anchor: .bottom) }
+          guard atBottom, let last = model.timeline.last?.id else { return }
+          DispatchQueue.main.async { proxy.scrollTo(last, anchor: .bottom) }
         }
         .onChange(of: found.entryId) { _, entry in
           guard let entry else { return }

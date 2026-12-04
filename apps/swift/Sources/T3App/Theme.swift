@@ -21,6 +21,8 @@ enum Theme {
   /// `--sidebar-row-hover`. Light uses zinc-100: the web's zinc-25 assumes a
   /// glass sidebar and is invisible on the opaque zinc-50 one.
   static let sidebarRowHover = adaptive(light: 0xF4F4F5, dark: 0x1A1A1A)
+  /// `--sidebar-row-selected`: white in light, `--muted` in dark.
+  static let sidebarRowSelected = adaptive(light: 0xFFFFFF, dark: 0x161616)
 
   /// `--radius` and the derived `rounded-*` sizes.
   static let radius: CGFloat = 10

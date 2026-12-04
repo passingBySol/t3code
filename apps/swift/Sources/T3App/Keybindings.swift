@@ -100,34 +100,27 @@ struct KeybindingsSettingsView: View {
   @State private var error: String?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    SettingsSection("Keybindings") {
       if let recording {
-        Text("Press the new shortcut for \(recording.command)… (Esc cancels)").foregroundStyle(.orange)
+        Text("Press the new shortcut for \(recording.command)… (Esc cancels)").font(Theme.Text.xs).foregroundStyle(Theme.warning)
       }
-      if let error { Text(error).font(.caption).foregroundStyle(.red) }
-      Table(model.keybindings) {
-        TableColumn("Command", value: \.command)
-        TableColumn("Shortcut") { binding in
-          HStack {
-            Text(binding.label).font(.body.monospaced())
-            if let when = binding.when { Text("when \(when)").font(.caption).foregroundStyle(.secondary) }
-          }
-        }
-        TableColumn("") { binding in
-          HStack {
-            Button("Change") { recording = binding }
-            Button("Remove", role: .destructive) { Task { await remove(binding) } }
-          }
-          .buttonStyle(.borderless)
+    } content: {
+      ForEach(model.keybindings) { binding in
+        SettingsRow(binding.command, description: binding.when.map { "When \($0)" }) {
+          Text(binding.label).font(Theme.Text.mono)
+            .padding(.horizontal, 6).frame(height: 20)
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.border))
+          SettingsIconButton(icon: "record.circle", label: "Change shortcut") { recording = binding }
+          SettingsIconButton(icon: "trash", label: "Remove", destructive: true) { Task { await remove(binding) } }
         }
       }
     }
-    .padding()
     .background(KeyRecorder(active: recording != nil) { value in
       guard let binding = recording else { return }
       recording = nil
       if let value { Task { await change(binding, to: value) } }
     })
+    if let error { Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).padding(.horizontal, 16) }
   }
 
   private func change(_ binding: Keybinding, to value: String) async {

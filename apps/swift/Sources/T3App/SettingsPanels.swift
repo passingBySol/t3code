@@ -33,44 +33,6 @@ extension AppModel {
 /// Server values are Effect `Option`s on the wire: `{_tag: "Some", value}`.
 private func someValue(_ value: JSON?) -> JSON? { value?["_tag"]?.string == "Some" ? value?["value"] : nil }
 
-struct SettingsErrorRow: View {
-  let model: AppModel
-
-  var body: some View {
-    if let error = model.actionError { Text(error).foregroundStyle(.red).font(.caption).textSelection(.enabled) }
-  }
-}
-
-/// A text setting saved on Return or Save rather than per keystroke.
-struct CommitTextField: View {
-  let title: String
-  let value: String
-  var prompt = ""
-  var multiline = false
-  let commit: (String) async -> Void
-  @State private var draft: String?
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline) {
-      TextField(
-        title, text: Binding(get: { draft ?? value }, set: { draft = $0 }), prompt: Text(prompt),
-        axis: multiline ? .vertical : .horizontal
-      )
-      .lineLimit(multiline ? 2...6 : 1...1)
-      .onSubmit(save)
-      if let draft, draft != value { Button("Save", action: save) }
-    }
-  }
-
-  private func save() {
-    guard let draft else { return }
-    Task {
-      await commit(draft.trimmingCharacters(in: .whitespacesAndNewlines))
-      self.draft = nil
-    }
-  }
-}
-
 /// `{instanceId, model}` from the enabled providers; `noneLabel` offers `nil`.
 struct ModelSelectionPicker: View {
   let title: String
@@ -115,80 +77,106 @@ struct GeneralServerSettingsSections: View {
 
   var body: some View {
     let settings = model.serverSettings
-    Section("New threads") {
-      ModelSelectionPicker(
-        title: "Model", model: model, selection: settings["defaultModelSelection"], noneLabel: "Automatic"
-      ) { value in Task { await model.updateSettings(SettingsPatch.set("defaultModelSelection", value ?? .null)) } }
-      Picker("Permissions", selection: model.settingChoice("defaultRuntimeMode")) {
-        ForEach(ComposerSettings.runtimeModes, id: \.id) { Text($0.label).tag($0.id) }
+    SettingsSection("New threads") {
+      SettingsRow("Model", description: "The model new threads start with.") {
+        ModelSelectionPicker(
+          title: "Model", model: model, selection: settings["defaultModelSelection"], noneLabel: "Automatic"
+        ) { value in Task { await model.updateSettings(SettingsPatch.set("defaultModelSelection", value ?? .null)) } }
+        .settingsPicker()
       }
-      Picker("Workspace", selection: model.settingChoice("defaultThreadEnvMode")) {
-        Text("Default").tag("")
-        Text("Project folder").tag("local")
-        Text("New worktree").tag("worktree")
+      SettingsRow("Permissions") {
+        Picker("Permissions", selection: model.settingChoice("defaultRuntimeMode")) {
+          ForEach(ComposerSettings.runtimeModes, id: \.id) { Text($0.label).tag($0.id) }
+        }
+        .settingsPicker()
       }
-      Picker("Submodules in new worktrees", selection: model.settingChoice("worktreeSubmodules")) {
-        Text("Default").tag("")
-        Text("All, recursively").tag("recursive")
-        Text("Top level only").tag("top-level")
-        Text("None").tag("none")
+      SettingsRow("Workspace") {
+        Picker("Workspace", selection: model.settingChoice("defaultThreadEnvMode")) {
+          Text("Default").tag("")
+          Text("Project folder").tag("local")
+          Text("New worktree").tag("worktree")
+        }
+        .settingsPicker()
       }
-      Toggle("New worktrees start from the remote branch", isOn: model.settingToggle("newWorktreesStartFromOrigin"))
-      CommitTextField(
-        title: "Add Project starts in", value: settings["addProjectBaseDirectory"]?.string ?? "", prompt: "~/"
-      ) { value in await model.updateSettings(SettingsPatch.set("addProjectBaseDirectory", .string(value))) }
+      SettingsRow("Submodules in new worktrees") {
+        Picker("Submodules in new worktrees", selection: model.settingChoice("worktreeSubmodules")) {
+          Text("Default").tag("")
+          Text("All, recursively").tag("recursive")
+          Text("Top level only").tag("top-level")
+          Text("None").tag("none")
+        }
+        .settingsPicker()
+      }
+      SettingsToggleRow("New worktrees start from the remote branch", isOn: model.settingToggle("newWorktreesStartFromOrigin"))
+      SettingsRow("Add Project starts in") {
+        SettingsTextField(value: settings["addProjectBaseDirectory"]?.string ?? "", placeholder: "~/") { value in
+          await model.updateSettings(SettingsPatch.set("addProjectBaseDirectory", .string(value.trimmingCharacters(in: .whitespacesAndNewlines))))
+        }
+      }
     }
-    Section("Usage limits") {
-      Toggle("Spend a banked Codex reset near the limit", isOn: model.settingToggle("autoResetCodexUsage"))
-      Toggle("Resume limited threads at the reset time", isOn: model.settingToggle("autoResumeLimitedThreads"))
-      Toggle("Snooze limited threads until the reset time", isOn: model.settingToggle("snoozeLimitedThreads"))
-      Toggle("Switch accounts at limits", isOn: model.settingToggle("switchLimitedAccounts"))
-      Toggle("Spread delegated tasks across accounts", isOn: model.settingToggle("spreadDelegatedTasks"))
-      Toggle("Compact idle Claude threads before the cache expires", isOn: model.settingToggle("compactIdleThreads"))
+    SettingsSection("Usage limits") {
+      SettingsToggleRow("Spend a banked Codex reset near the limit", isOn: model.settingToggle("autoResetCodexUsage"))
+      SettingsToggleRow("Resume limited threads at the reset time", isOn: model.settingToggle("autoResumeLimitedThreads"))
+      SettingsToggleRow("Snooze limited threads until the reset time", isOn: model.settingToggle("snoozeLimitedThreads"))
+      SettingsToggleRow("Switch accounts at limits", isOn: model.settingToggle("switchLimitedAccounts"))
+      SettingsToggleRow("Spread delegated tasks across accounts", isOn: model.settingToggle("spreadDelegatedTasks"))
+      SettingsToggleRow("Compact idle Claude threads before the cache expires", isOn: model.settingToggle("compactIdleThreads"))
     }
     if model.capabilities["threadAutoSettlement"]?.bool == true {
-      Section("Auto-settle") {
-        Toggle("Settle a thread when its pull request merges", isOn: model.settingToggle("sidebarAutoSettleOnMerge"))
+      SettingsSection("Auto-settle") {
+        SettingsToggleRow("Settle a thread when its pull request merges", isOn: model.settingToggle("sidebarAutoSettleOnMerge"))
         let days = settings["sidebarAutoSettleAfterDays"]?.int ?? 0
-        Picker(
-          "Settle inactive threads after",
-          selection: Binding(
-            get: { days },
-            set: { value in Task { await model.updateSettings(SettingsPatch.autoSettleAfterDays(value == 0 ? nil : value)) } })
-        ) {
-          Text("Never").tag(0)
-          ForEach(Self.settleDays.contains(days) || days == 0 ? Self.settleDays : [days] + Self.settleDays, id: \.self) {
-            Text($0 == 1 ? "1 day" : "\($0) days").tag($0)
+        SettingsRow("Settle inactive threads after") {
+          Picker(
+            "Settle inactive threads after",
+            selection: Binding(
+              get: { days },
+              set: { value in Task { await model.updateSettings(SettingsPatch.autoSettleAfterDays(value == 0 ? nil : value)) } })
+          ) {
+            Text("Never").tag(0)
+            ForEach(Self.settleDays.contains(days) || days == 0 ? Self.settleDays : [days] + Self.settleDays, id: \.self) {
+              Text($0 == 1 ? "1 day" : "\($0) days").tag($0)
+            }
           }
+          .settingsPicker()
         }
         if days != 0 {
-          Toggle("Keep threads with a pull request", isOn: model.settingToggle("sidebarAutoSettleKeepPullRequests"))
+          SettingsToggleRow("Keep threads with a pull request", isOn: model.settingToggle("sidebarAutoSettleKeepPullRequests"))
         }
       }
     }
-    Section("Behavior") {
-      Picker("Response streaming", selection: model.settingChoice("responseStreamingMode")) {
-        Text("By paragraph").tag("paragraph")
-        Text("Whole turn").tag("turn")
+    SettingsSection("Behavior") {
+      SettingsRow("Response streaming") {
+        Picker("Response streaming", selection: model.settingChoice("responseStreamingMode")) {
+          Text("By paragraph").tag("paragraph")
+          Text("Whole turn").tag("turn")
+        }
+        .settingsPicker()
       }
       let profile = settings["backgroundActivity"]?["profile"]?.string ?? "balanced"
-      Picker(
-        "Background activity",
-        selection: Binding(
-          get: { profile },
-          set: { value in Task { await model.updateSettings(SettingsPatch.backgroundProfile(value)) } })
-      ) {
-        Text("Balanced").tag("balanced")
-        Text("Performance").tag("performance")
-        Text("Battery saver").tag("battery-saver")
-        if profile == "custom" { Text("Custom").tag("custom") }
+      SettingsRow("Background activity") {
+        Picker(
+          "Background activity",
+          selection: Binding(
+            get: { profile },
+            set: { value in Task { await model.updateSettings(SettingsPatch.backgroundProfile(value)) } })
+        ) {
+          Text("Balanced").tag("balanced")
+          Text("Performance").tag("performance")
+          Text("Battery saver").tag("battery-saver")
+          if profile == "custom" { Text("Custom").tag("custom") }
+        }
+        .settingsPicker()
       }
-      Toggle("Check providers for updates and new models", isOn: model.settingToggle("enableProviderUpdateChecks"))
-      Toggle("Continue interrupted threads after a server restart", isOn: model.settingToggle("continueThreadsAfterServerUpdate"))
+      SettingsToggleRow("Check providers for updates and new models", isOn: model.settingToggle("enableProviderUpdateChecks"))
+      SettingsToggleRow("Continue interrupted threads after a server restart", isOn: model.settingToggle("continueThreadsAfterServerUpdate"))
       if let selection = settings["textGenerationModelSelection"], !selection.isNull {
-        ModelSelectionPicker(title: "Text generation model", model: model, selection: selection) { value in
-          guard let value, let instanceId = value["instanceId"]?.string, let id = value["model"]?.string else { return }
-          Task { await model.updateSettings(SettingsPatch.textGenerationModel(instanceId: instanceId, model: id)) }
+        SettingsRow("Text generation model") {
+          ModelSelectionPicker(title: "Text generation model", model: model, selection: selection) { value in
+            guard let value, let instanceId = value["instanceId"]?.string, let id = value["model"]?.string else { return }
+            Task { await model.updateSettings(SettingsPatch.textGenerationModel(instanceId: instanceId, model: id)) }
+          }
+          .settingsPicker()
         }
       }
     }
@@ -207,36 +195,29 @@ struct SourceControlSettingsView: View {
   var body: some View {
     let settings = model.serverSettings
     let github = settings["sourceControlHosts"]?["github"] ?? .null
-    Form {
-      Section {
-        ForEach((discovery["versionControlSystems"]?.array ?? []) + (discovery["sourceControlProviders"]?.array ?? []), id: \.self) { tool in
-          HStack {
-            Text(tool["label"]?.string ?? tool["kind"]?.string ?? "")
-            Spacer()
-            Text(Self.toolStatus(tool)).font(.caption).foregroundStyle(.secondary)
-          }
-        }
-      } header: {
-        HStack {
-          Text("Tools on the server")
-          Spacer()
-          Button(scanning ? "Scanning…" : "Rescan") { Task { await scan() } }.disabled(scanning)
+    SettingsSection("Tools on the server") {
+      SettingsGhostButton(title: scanning ? "Scanning…" : "Rescan") { Task { await scan() } }.disabled(scanning)
+    } content: {
+      ForEach((discovery["versionControlSystems"]?.array ?? []) + (discovery["sourceControlProviders"]?.array ?? []), id: \.self) { tool in
+        SettingsRow(tool["label"]?.string ?? tool["kind"]?.string ?? "") {
+          Text(Self.toolStatus(tool)).font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
         }
       }
-      Section("GitHub accounts") {
-        let accounts = discovery["sourceControlProviders"]?.array?.first { $0["kind"]?.string == "github" }?["auth"]?["accounts"]?.array ?? []
-        let hosts = Array(Set(accounts.compactMap { $0["host"]?.string })).sorted()
-        if hosts.isEmpty {
-          Text("Sign in with `gh auth login` on the server host, then rescan.").font(.caption).foregroundStyle(.secondary)
-        }
-        ForEach(hosts, id: \.self) { host in
-          let choice = github["hosts"]?[host]
-          let logins = accounts.filter {
-            $0["host"]?.string == host && $0["authenticated"]?.bool == true && $0["environmentVariable"] == nil
-          }.compactMap { $0["account"]?.string }
-          Toggle(host, isOn: Binding(
-            get: { choice?["enabled"]?.bool ?? true },
-            set: { value in Task { await model.updateSettings(SettingsPatch.githubHost(current: github["hosts"], host: host, enabled: value)) } }))
+      if discovery.isNull { SettingsRow(scanning ? "Scanning…" : "No tools found") }
+    }
+    .task { await scan() }
+    SettingsSection("GitHub accounts") {
+      let accounts = discovery["sourceControlProviders"]?.array?.first { $0["kind"]?.string == "github" }?["auth"]?["accounts"]?.array ?? []
+      let hosts = Array(Set(accounts.compactMap { $0["host"]?.string })).sorted()
+      if hosts.isEmpty {
+        SettingsRow("No signed-in hosts", description: "Sign in with `gh auth login` on the server host, then rescan.")
+      }
+      ForEach(hosts, id: \.self) { host in
+        let choice = github["hosts"]?[host]
+        let logins = accounts.filter {
+          $0["host"]?.string == host && $0["authenticated"]?.bool == true && $0["environmentVariable"] == nil
+        }.compactMap { $0["account"]?.string }
+        SettingsRow(host, description: "Use this host for pull requests and the account that acts on it.") {
           Picker("Account on \(host)", selection: Binding(
             get: { choice?["account"]?.string ?? "" },
             set: { value in
@@ -246,66 +227,86 @@ struct SourceControlSettingsView: View {
             Text("Active gh account").tag("")
             ForEach(logins, id: \.self) { Text($0).tag($0) }
           }
+          .settingsPicker()
+          SettingsSwitch(isOn: Binding(
+            get: { choice?["enabled"]?.bool ?? true },
+            set: { value in Task { await model.updateSettings(SettingsPatch.githubHost(current: github["hosts"], host: host, enabled: value)) } }))
         }
       }
-      Section("GitHub token") {
-        ForEach((github["tokens"]?.object ?? [:]).keys.sorted(), id: \.self) { host in
-          HStack {
-            Text("Saved for \(host)")
-            Spacer()
-            Button("Remove", role: .destructive) {
-              Task { await model.updateSettings(SettingsPatch.githubToken(current: github["tokens"], host: host, token: "")) }
-            }
+    }
+    SettingsSection("GitHub token") {
+      ForEach((github["tokens"]?.object ?? [:]).keys.sorted(), id: \.self) { host in
+        SettingsRow("Saved for \(host)") {
+          Button("Remove", role: .destructive) {
+            Task { await model.updateSettings(SettingsPatch.githubToken(current: github["tokens"], host: host, token: "")) }
           }
+          .controlSize(.small)
         }
-        TextField("Host", text: $tokenHost)
-        SecureField("Token", text: $token)
-        Button("Save token") {
+      }
+      SettingsRow("Add a token", description: "Stored on the server host and never sent back to this app.") {
+        TextField("", text: $tokenHost, prompt: Text("Host")).textFieldStyle(.roundedBorder).frame(width: 120)
+        SecureField("", text: $token, prompt: Text("Token")).textFieldStyle(.roundedBorder).frame(width: 160)
+        Button("Save") {
           Task {
             await model.updateSettings(SettingsPatch.githubToken(current: github["tokens"], host: tokenHost, token: token))
             token = ""
           }
         }
+        .controlSize(.small)
         .disabled(token.trimmingCharacters(in: .whitespaces).isEmpty || tokenHost.trimmingCharacters(in: .whitespaces).isEmpty)
       }
-      Section("Git") {
-        Toggle("Automatically pull", isOn: model.settingToggle("defaultAutoPull"))
-        // Read-only: the server's RPC authorization re-decodes the decoded patch, so any
-        // Duration field answers with a Defect that drops the connection
-        // (auth/RpcAuthorization.ts `requiredScopesForSettingsUpdate`).
-        let seconds = (settings["automaticGitFetchInterval"]?.int ?? 30_000) / 1000
-        LabeledContent("Git fetch interval", value: seconds == 0 ? "Off" : "\(seconds)s")
+    }
+    SettingsSection("Git") {
+      SettingsToggleRow("Automatically pull", isOn: model.settingToggle("defaultAutoPull"))
+      // Read-only: the server's RPC authorization re-decodes the decoded patch, so any
+      // Duration field answers with a Defect that drops the connection
+      // (auth/RpcAuthorization.ts `requiredScopesForSettingsUpdate`).
+      let seconds = (settings["automaticGitFetchInterval"]?.int ?? 30_000) / 1000
+      SettingsRow("Git fetch interval") {
+        Text(seconds == 0 ? "Off" : "\(seconds)s").font(Theme.Text.sm).foregroundStyle(Theme.mutedForeground)
+      }
+      SettingsRow("Default merge method") {
         Picker("Default merge method", selection: model.settingChoice("pullRequestMergeMethod")) {
           Text("Repository default").tag("")
           Text("Merge commit").tag("merge")
           Text("Squash").tag("squash")
           Text("Rebase").tag("rebase")
         }
-        Toggle("Remove agent credits when merging", isOn: model.settingToggle("removeAgentCreditsOnMerge"))
+        .settingsPicker()
       }
-      Section("Worktree branch naming") {
+      SettingsToggleRow("Remove agent credits when merging", isOn: model.settingToggle("removeAgentCreditsOnMerge"))
+    }
+    SettingsSection("Worktree branch naming") {
+      SettingsRow("Naming") {
         Picker("Naming", selection: model.settingChoice("branchNamingMode")) {
           Text("Prefix and task").tag("static")
           Text("Semantic").tag("semantic")
           Text("Custom instructions").tag("custom")
         }
-        switch settings["branchNamingMode"]?.string {
-        case "static":
-          CommitTextField(title: "Branch prefix", value: settings["branchNamePrefix"]?.string ?? "", prompt: "No prefix") {
-            await model.updateSettings(SettingsPatch.set("branchNamePrefix", .string($0)))
-          }
-        case "custom":
-          CommitTextField(title: "Instructions", value: settings["branchNameInstructions"]?.string ?? "", multiline: true) {
-            await model.updateSettings(SettingsPatch.set("branchNameInstructions", .string($0)))
-          }
-        default: EmptyView()
-        }
+        .settingsPicker()
       }
-      let style = settings["sourceControlWritingStyle"] ?? .null
-      let mode = style["mode"]?.string ?? "repo_conventions"
-      let instructions = style["customInstructions"]?.string ?? ""
-      let followTemplates = style["followChangeRequestTemplates"]?.bool ?? true
-      Section("Commit and pull request writing") {
+      switch settings["branchNamingMode"]?.string {
+      case "static":
+        SettingsRow("Branch prefix") {
+          SettingsTextField(value: settings["branchNamePrefix"]?.string ?? "", placeholder: "No prefix") {
+            await model.updateSettings(SettingsPatch.set("branchNamePrefix", .string($0.trimmingCharacters(in: .whitespacesAndNewlines))))
+          }
+        }
+      case "custom":
+        SettingsRow("Instructions") {
+          SettingsTextField(value: settings["branchNameInstructions"]?.string ?? "", width: 384, multiline: true) {
+            await model.updateSettings(SettingsPatch.set("branchNameInstructions", .string($0.trimmingCharacters(in: .whitespacesAndNewlines))))
+          }
+        }
+      default: EmptyView()
+      }
+    }
+    let style = settings["sourceControlWritingStyle"] ?? .null
+    let mode = style["mode"]?.string ?? "repo_conventions"
+    let instructions = style["customInstructions"]?.string ?? ""
+    let followTemplates = style["followChangeRequestTemplates"]?.bool ?? true
+    SettingsSection("Commit and pull request writing") {
+      SettingsRow("Style") {
         Picker("Style", selection: Binding(
           get: { mode },
           set: { value in
@@ -316,35 +317,44 @@ struct SourceControlSettingsView: View {
           Text("Conventional Commits").tag("conventional_commits")
           Text("Custom").tag("custom")
         }
-        if mode == "custom" {
-          CommitTextField(title: "Instructions", value: instructions, multiline: true) {
+        .settingsPicker()
+      }
+      if mode == "custom" {
+        SettingsRow("Instructions") {
+          SettingsTextField(value: instructions, width: 384, multiline: true) {
             await model.updateSettings(SettingsPatch.writingStyle(mode: mode, customInstructions: $0, followTemplates: followTemplates))
           }
         }
-        Toggle("Follow pull request templates", isOn: Binding(
-          get: { followTemplates },
-          set: { value in
-            Task { await model.updateSettings(SettingsPatch.writingStyle(mode: mode, customInstructions: instructions, followTemplates: value)) }
-          }))
+      }
+      SettingsToggleRow("Follow pull request templates", isOn: Binding(
+        get: { followTemplates },
+        set: { value in
+          Task { await model.updateSettings(SettingsPatch.writingStyle(mode: mode, customInstructions: instructions, followTemplates: value)) }
+        }))
+      SettingsRow("Writer model") {
         ModelSelectionPicker(
           title: "Writer model", model: model, selection: settings["sourceControlWriterModelSelection"],
           noneLabel: "Text generation model"
         ) { value in Task { await model.updateSettings(SettingsPatch.set("sourceControlWriterModelSelection", value ?? .null)) } }
+        .settingsPicker()
       }
-      Section("Review guides (beta)") {
-        Toggle("Write review guides for pull requests", isOn: model.settingToggle("reviewGuidesEnabled"))
+    }
+    SettingsSection("Review guides (beta)") {
+      SettingsToggleRow("Write review guides for pull requests", isOn: model.settingToggle("reviewGuidesEnabled"))
+      SettingsRow("Review guide model") {
         ModelSelectionPicker(
           title: "Review guide model", model: model, selection: settings["reviewGuideModelSelection"],
           noneLabel: "Text generation model"
         ) { value in Task { await model.updateSettings(SettingsPatch.set("reviewGuideModelSelection", value ?? .null)) } }
-        CommitTextField(title: "Instructions", value: settings["reviewGuideInstructions"]?.string ?? "", multiline: true) {
-          await model.updateSettings(SettingsPatch.set("reviewGuideInstructions", .string($0)))
+        .settingsPicker()
+      }
+      SettingsRow("Instructions") {
+        SettingsTextField(value: settings["reviewGuideInstructions"]?.string ?? "", width: 384, multiline: true) {
+          await model.updateSettings(SettingsPatch.set("reviewGuideInstructions", .string($0.trimmingCharacters(in: .whitespacesAndNewlines))))
         }
       }
-      SettingsErrorRow(model: model)
     }
-    .formStyle(.grouped)
-    .task { await scan() }
+    SettingsErrorRow(model: model)
   }
 
   static func toolStatus(_ tool: JSON) -> String {
@@ -373,13 +383,12 @@ struct IntegrationsSettingsView: View {
   let model: AppModel
 
   var body: some View {
-    Form {
-      Toggle("Agent browser access", isOn: model.settingToggle("enableAgentBrowserAccess"))
-      Text("Allow agents to use the shared browser. Applies when an agent session next starts.")
-        .font(.caption).foregroundStyle(.secondary)
-      SettingsErrorRow(model: model)
+    SettingsSection("Browser") {
+      SettingsToggleRow(
+        "Agent browser access", description: "Allow agents to use the shared browser. Applies when an agent session next starts.",
+        isOn: model.settingToggle("enableAgentBrowserAccess"))
     }
-    .formStyle(.grouped)
+    SettingsErrorRow(model: model)
   }
 }
 
@@ -389,15 +398,22 @@ struct ProjectsSettingsView: View {
 
   var body: some View {
     let overrides = model.serverSettings["projectSettingsOverrides"] ?? .null
-    Form {
-      ForEach(model.sections.flatMap { $0.members.map(\.projectId) }, id: \.self) { projectId in
-        let project = model.project(projectId) ?? .null
-        let entry = overrides[projectId]
-        Section {
-          CommitTextField(title: "Name", value: project["title"]?.string ?? "") { await model.renameProject(projectId, title: $0) }
+    ForEach(model.sections.flatMap { $0.members.map(\.projectId) }, id: \.self) { projectId in
+      let project = model.project(projectId) ?? .null
+      let entry = overrides[projectId]
+      SettingsSection(project["workspaceRoot"]?.string ?? projectId) {
+        SettingsRow("Name") {
+          SettingsTextField(value: project["title"]?.string ?? "") {
+            await model.renameProject(projectId, title: $0.trimmingCharacters(in: .whitespacesAndNewlines))
+          }
+        }
+        SettingsRow("Model") {
           ModelSelectionPicker(
             title: "Model", model: model, selection: entry?["defaultModelSelection"], noneLabel: "Environment default"
           ) { value in save(projectId, "defaultModelSelection", value) }
+          .settingsPicker()
+        }
+        SettingsRow("Workspace") {
           Picker("Workspace", selection: Binding(
             get: { entry?["defaultThreadEnvMode"]?.string ?? "" },
             set: { value in save(projectId, "defaultThreadEnvMode", value.isEmpty ? nil : .string(value)) })
@@ -406,13 +422,11 @@ struct ProjectsSettingsView: View {
             Text("Project folder").tag("local")
             Text("New worktree").tag("worktree")
           }
-        } header: {
-          Text(project["workspaceRoot"]?.string ?? projectId).textSelection(.enabled)
+          .settingsPicker()
         }
       }
-      SettingsErrorRow(model: model)
     }
-    .formStyle(.grouped)
+    SettingsErrorRow(model: model)
   }
 
   private func save(_ projectId: String, _ key: String, _ value: JSON?) {
@@ -432,73 +446,76 @@ struct DiagnosticsSettingsView: View {
 
   var body: some View {
     let observability = model.serverSettings["observability"] ?? .null
-    Form {
-      Section {
-        if let error = someValue(processes["error"])?["message"]?.string { Text(error).font(.caption).foregroundStyle(.secondary) }
-        LabeledContent("Server process", value: processes["serverPid"]?.int.map(String.init) ?? "—")
-        LabeledContent(
-          "Child processes",
-          value: "\(processes["processCount"]?.int ?? 0) · \(StorageSettingsView.bytes(processes["totalRssBytes"]?.number)) · \(Self.percent(processes["totalCpuPercent"]?.number))")
-        ForEach(processes["processes"]?.array ?? [], id: \.self) { process in
-          HStack {
-            Text(process["command"]?.string ?? "").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-              .padding(.leading, CGFloat(process["depth"]?.int ?? 0) * 12)
-            Spacer()
-            Text("\(process["pid"]?.int ?? 0) · \(Self.percent(process["cpuPercent"]?.number)) · \(StorageSettingsView.bytes(process["rssBytes"]?.number))")
-              .font(.caption).foregroundStyle(.secondary)
-          }
-        }
-        let buckets = history["buckets"]?.array ?? []
-        LabeledContent(
-          "Last hour peak",
-          value: "\(Self.percent(buckets.compactMap { $0["maxCpuPercent"]?.number }.max())) CPU · \(StorageSettingsView.bytes(buckets.compactMap { $0["maxRssBytes"]?.number }.max())) memory")
-      } header: {
+    SettingsSection("Processes") {
+      SettingsGhostButton(title: loading ? "Loading…" : "Refresh") { Task { await load() } }.disabled(loading)
+    } content: {
+      if let error = someValue(processes["error"])?["message"]?.string { SettingsRow("Unavailable", description: error) }
+      SettingsRow("Server process") { value(processes["serverPid"]?.int.map(String.init) ?? "—") }
+      SettingsRow("Child processes") {
+        value("\(processes["processCount"]?.int ?? 0) · \(StorageSettingsView.bytes(processes["totalRssBytes"]?.number)) · \(Self.percent(processes["totalCpuPercent"]?.number))")
+      }
+      ForEach(processes["processes"]?.array ?? [], id: \.self) { process in
         HStack {
-          Text("Processes")
+          Text(process["command"]?.string ?? "").font(Theme.Text.mono).lineLimit(1).truncationMode(.middle)
+            .padding(.leading, CGFloat(process["depth"]?.int ?? 0) * 12)
           Spacer()
-          Button(loading ? "Loading…" : "Refresh") { Task { await load() } }.disabled(loading)
+          value("\(process["pid"]?.int ?? 0) · \(Self.percent(process["cpuPercent"]?.number)) · \(StorageSettingsView.bytes(process["rssBytes"]?.number))")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+      }
+      let buckets = history["buckets"]?.array ?? []
+      SettingsRow("Last hour peak") {
+        value("\(Self.percent(buckets.compactMap { $0["maxCpuPercent"]?.number }.max())) CPU · \(StorageSettingsView.bytes(buckets.compactMap { $0["maxRssBytes"]?.number }.max())) memory")
+      }
+    }
+    .task { await load() }
+    SettingsSection("Traces") {
+      if let error = someValue(traces["error"])?["message"]?.string { SettingsRow("Unavailable", description: error) }
+      SettingsRow("Spans") { value("\(traces["recordCount"]?.int ?? 0)") }
+      SettingsRow("Failures · interruptions · slow") {
+        value("\(traces["failureCount"]?.int ?? 0) · \(traces["interruptionCount"]?.int ?? 0) · \(traces["slowSpanCount"]?.int ?? 0)")
+      }
+      ForEach((traces["commonFailures"]?.array ?? []).prefix(5), id: \.self) { failure in
+        SettingsRow("\(failure["name"]?.string ?? "") ×\(failure["count"]?.int ?? 0)", description: failure["cause"]?.string)
+      }
+      ForEach((traces["latestWarningAndErrorLogs"]?.array ?? []).prefix(5), id: \.self) { log in
+        SettingsRow(log["level"]?.string ?? "", description: log["message"]?.string)
+      }
+      if let path = traces["traceFilePath"]?.string {
+        SettingsRow("Trace file") {
+          Text(path).font(Theme.Text.mono).foregroundStyle(Theme.mutedForeground).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
         }
       }
-      Section("Traces") {
-        if let error = someValue(traces["error"])?["message"]?.string { Text(error).font(.caption).foregroundStyle(.red) }
-        LabeledContent("Spans", value: "\(traces["recordCount"]?.int ?? 0)")
-        LabeledContent(
-          "Failures · interruptions · slow",
-          value: "\(traces["failureCount"]?.int ?? 0) · \(traces["interruptionCount"]?.int ?? 0) · \(traces["slowSpanCount"]?.int ?? 0)")
-        ForEach((traces["commonFailures"]?.array ?? []).prefix(5), id: \.self) { failure in
-          VStack(alignment: .leading) {
-            Text("\(failure["name"]?.string ?? "") ×\(failure["count"]?.int ?? 0)").font(.caption.monospaced())
-            Text(failure["cause"]?.string ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(2)
-          }
-        }
-        ForEach((traces["latestWarningAndErrorLogs"]?.array ?? []).prefix(5), id: \.self) { log in
-          Text("\(log["level"]?.string ?? "") \(log["message"]?.string ?? "")").font(.caption).lineLimit(2)
-        }
-        if let path = traces["traceFilePath"]?.string {
-          Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-      }
-      Section("OpenTelemetry export") {
-        let traces = observability["otlpTracesUrl"]?.string ?? ""
-        let metrics = observability["otlpMetricsUrl"]?.string ?? ""
-        let logs = observability["otlpLogsUrl"]?.string ?? ""
-        CommitTextField(title: "Traces URL", value: traces, prompt: "Off") {
+    }
+    SettingsSection("OpenTelemetry export") {
+      let traces = observability["otlpTracesUrl"]?.string ?? ""
+      let metrics = observability["otlpMetricsUrl"]?.string ?? ""
+      let logs = observability["otlpLogsUrl"]?.string ?? ""
+      SettingsRow("Traces URL") {
+        SettingsTextField(value: traces, placeholder: "Off") {
           await model.updateSettings(SettingsPatch.observability(traces: $0, metrics: metrics, logs: logs))
         }
-        CommitTextField(title: "Metrics URL", value: metrics, prompt: "Off") {
+      }
+      SettingsRow("Metrics URL") {
+        SettingsTextField(value: metrics, placeholder: "Off") {
           await model.updateSettings(SettingsPatch.observability(traces: traces, metrics: $0, logs: logs))
         }
-        CommitTextField(title: "Logs URL", value: logs, prompt: "Off") {
+      }
+      SettingsRow("Logs URL") {
+        SettingsTextField(value: logs, placeholder: "Off") {
           await model.updateSettings(SettingsPatch.observability(traces: traces, metrics: metrics, logs: $0))
         }
       }
-      SettingsErrorRow(model: model)
     }
-    .formStyle(.grouped)
-    .task { await load() }
+    SettingsErrorRow(model: model)
   }
 
   static func percent(_ value: Double?) -> String { value.map { String(format: "%.1f%%", $0) } ?? "—" }
+
+  private func value(_ text: String) -> some View {
+    Text(text).font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground).monospacedDigit()
+  }
 
   private func load() async {
     guard let connection = model.viewConnection else { return }
@@ -511,66 +528,5 @@ struct DiagnosticsSettingsView: View {
     self.processes = await processes ?? .null
     self.history = await history ?? .null
     self.traces = await traces ?? .null
-  }
-}
-
-/// Settings → Providers → Models: favorites, hidden models and custom models.
-struct ProviderModelsDisclosure: View {
-  let model: AppModel
-  let instanceId: String
-  let driver: String
-  @State private var newModel = ""
-
-  var body: some View {
-    let provider = model.config["providers"]?.array?.first { $0["instanceId"]?.string == instanceId } ?? .null
-    let favorites = Set((model.serverSettings["favorites"]?.array ?? []).compactMap { favorite in
-      favorite["provider"]?.string == instanceId ? favorite["model"]?.string : nil
-    })
-    let hidden = Set((model.serverSettings["providerModelPreferences"]?[instanceId]?["hiddenModels"]?.array ?? []).compactMap(\.string))
-    let instance = model.serverSettings["providerInstances"]?[instanceId] ?? ["driver": .string(driver)]
-    let custom = Set((instance["config"]?["customModels"]?.array ?? []).compactMap { $0.string ?? $0["slug"]?.string })
-    DisclosureGroup("Models") {
-      ForEach(provider["models"]?.array ?? [], id: \.self) { item in
-        let slug = item["slug"]?.string ?? ""
-        HStack {
-          Text(item["name"]?.string ?? slug).foregroundStyle(hidden.contains(slug) ? .secondary : .primary)
-          Spacer()
-          if custom.contains(slug) {
-            Button("Remove") { save(SettingsPatch.customModels(instance: instance, instanceId: instanceId, remove: slug)) }
-          }
-          Button { save(SettingsPatch.favorite(provider: instanceId, model: slug, !favorites.contains(slug))) } label: {
-            Image(systemName: favorites.contains(slug) ? "star.fill" : "star")
-          }
-          .help(favorites.contains(slug) ? "Remove from favorites" : "Add to favorites")
-          Button { save(SettingsPatch.hidden(provider: instanceId, model: slug, !hidden.contains(slug))) } label: {
-            Image(systemName: hidden.contains(slug) ? "eye.slash" : "eye")
-          }
-          .help(hidden.contains(slug) ? "Show in the model picker" : "Hide from the model picker")
-        }
-        .buttonStyle(.borderless)
-      }
-      // Antigravity has no custom models (ProviderInstanceCard.tsx).
-      if driver != "antigravity" {
-        HStack {
-          TextField("Custom model slug", text: $newModel).onSubmit(addCustom)
-          Button("Add", action: addCustom).disabled(newModel.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-      }
-    }
-    .font(.callout)
-  }
-
-  private func addCustom() {
-    let instance = model.serverSettings["providerInstances"]?[instanceId] ?? ["driver": .string(driver)]
-    save(SettingsPatch.customModels(instance: instance, instanceId: instanceId, add: newModel))
-    newModel = ""
-  }
-
-  private func save(_ payload: JSON) {
-    Task {
-      await model.updateSettings(payload)
-      // Custom models reach the model list through the provider snapshot.
-      if payload["providerInstanceMutation"] != nil { await model.reloadConfig() }
-    }
   }
 }

@@ -587,7 +587,6 @@ struct ShelfDivider: View {
 struct SidebarFooter: View {
   let model: AppModel
   let addServer: () -> Void
-  @Environment(\.openSettings) private var openSettings
   @State private var showingUsage = false
 
   var body: some View {
@@ -596,7 +595,9 @@ struct SidebarFooter: View {
         Text(message).font(Theme.Text.xs).foregroundStyle(Theme.error)
       }
       HStack(spacing: 0) {
-        SidebarIconButton(icon: "gearshape", label: "Settings") { openSettings() }
+        SidebarIconButton(icon: "gearshape", label: "Settings") {
+          NotificationCenter.default.post(name: .showSettings, object: nil)
+        }
         SidebarIconButton(icon: "", label: "Pull requests", glyph: .pullRequest) {
           NotificationCenter.default.post(name: .showPullRequests, object: nil)
         }

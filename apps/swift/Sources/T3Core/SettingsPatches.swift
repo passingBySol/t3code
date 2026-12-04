@@ -106,6 +106,29 @@ public enum SettingsPatch {
     ]
   }
 
+  /// A `ProviderInstanceMutation`: `create` / `upsert` send the whole instance, `remove` none.
+  public static func providerInstance(_ operation: String, instanceId: String, instance: JSON? = nil, patch: JSON = [:]) -> JSON {
+    var mutation: [String: JSON] = ["operation": .string(operation), "instanceId": .string(instanceId)]
+    mutation["instance"] = instance
+    return ["patch": patch, "providerInstanceMutation": .object(mutation)]
+  }
+
+  /// ProviderSettingsPanel.logic.ts `buildProviderInstanceOverridePatch`: each project's
+  /// whole override entry with one instance's `enabled` set, or cleared by `nil`.
+  public static func projectProviderEnabled(current: JSON?, projectIds: [String], instanceId: String, enabled: Bool?) -> JSON {
+    var entries: [String: JSON] = [:]
+    for projectId in projectIds {
+      var entry = current?[projectId]?.object ?? [:]
+      var instances = entry.removeValue(forKey: "providerInstances")?.object ?? [:]
+      var instance = instances[instanceId]?.object ?? [:]
+      instance["enabled"] = enabled.map(JSON.bool)
+      instances[instanceId] = instance.isEmpty ? nil : .object(instance)
+      entry["providerInstances"] = .object(instances)
+      entries[projectId] = entry.count == 1 && instances.isEmpty ? .null : .object(entry)
+    }
+    return set("projectSettingsOverrides", .object(entries))
+  }
+
   static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
   static func normalizedHost(_ host: String) -> String { trimmed(host).lowercased() }
 
@@ -141,6 +164,21 @@ public enum SettingsPatch {
       customModels(instance: ["driver": "codex", "config": ["customModels": ["old", ["slug": "named", "name": "Named"]]]],
         instanceId: "codex", add: "my-model", remove: "old"),
       customModels(instance: ["driver": "claudeAgent"], instanceId: "claudeAgent", add: "claude-x"),
+      providerInstance("upsert", instanceId: "codex", instance: [
+        "driver": "codex", "enabled": false, "displayName": "Work",
+        "config": ["binaryPath": "/opt/codex", "launchArgs": "--verbose"],
+        "environment": [["name": "OPENAI_BASE_URL", "value": "http://proxy", "sensitive": false]],
+      ]),
+      providerInstance(
+        "upsert", instanceId: "codex", instance: ["driver": "codex", "enabled": false],
+        patch: ["textGenerationModelSelection": ["instanceId": "codex", "model": "gpt-6-luna", "options": [["id": "reasoningEffort", "value": "low"]]]]),
+      providerInstance("create", instanceId: "claudeAgent_work", instance: [
+        "driver": "claudeAgent", "enabled": true, "displayName": "Work",
+        "config": ["shadowHomePath": "~/.claude-t3/claudeAgent_work"],
+      ]),
+      providerInstance("remove", instanceId: "codex_personal"),
+      projectProviderEnabled(current: ["p1": ["defaultThreadEnvMode": "worktree"]], projectIds: ["p1", "p2"], instanceId: "codex", enabled: false),
+      projectProviderEnabled(current: ["p1": ["providerInstances": ["codex": ["enabled": false]]]], projectIds: ["p1"], instanceId: "codex", enabled: nil),
     ]
   }
 }

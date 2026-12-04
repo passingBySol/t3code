@@ -16,52 +16,55 @@ struct UsageSettingsView: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Picker("Range", selection: $days) {
-        Text("7 days").tag(7)
-        Text("30 days").tag(30)
-        Text("90 days").tag(90)
+    let buckets = summary?["buckets"]?.array ?? []
+    VStack(alignment: .leading, spacing: 32) {
+      SettingsSection("Spend") {
+        Picker("Range", selection: $days) {
+          Text("7 days").tag(7)
+          Text("30 days").tag(30)
+          Text("90 days").tag(90)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+      } content: {
+        if let error { SettingsRow("Unavailable", description: error) }
+        SettingsRow("Cost") {
+          Text(buckets.reduce(0.0) { $0 + ($1["costUsd"]?.number ?? 0) }, format: .currency(code: "USD"))
+            .font(.system(size: 18, weight: .semibold)).monospacedDigit()
+        }
+        SettingsRow("Saved by caching") {
+          Text(buckets.reduce(0.0) { $0 + ($1["cacheSavingsUsd"]?.number ?? 0) }, format: .currency(code: "USD"))
+            .font(Theme.Text.sm).foregroundStyle(Theme.mutedForeground).monospacedDigit()
+        }
       }
-      .pickerStyle(.segmented)
-      .fixedSize()
-      if let error { Text(error).foregroundStyle(.red).font(.caption) }
-      if let summary {
-        let buckets = summary["buckets"]?.array ?? []
-        let total = buckets.reduce(0.0) { $0 + ($1["costUsd"]?.number ?? 0) }
-        let savings = buckets.reduce(0.0) { $0 + ($1["cacheSavingsUsd"]?.number ?? 0) }
-        HStack(spacing: 24) {
-          VStack(alignment: .leading) {
-            Text("Cost").font(.caption).foregroundStyle(.secondary)
-            Text(total, format: .currency(code: "USD")).font(.title2.bold())
-          }
-          VStack(alignment: .leading) {
-            Text("Saved by caching").font(.caption).foregroundStyle(.secondary)
-            Text(savings, format: .currency(code: "USD")).font(.title3)
-          }
-        }
-        Table(Self.byModel(buckets)) {
-          TableColumn("Model", value: \.id)
-          TableColumn("Cost") { Text($0.cost, format: .currency(code: "USD")) }
-          TableColumn("Tokens") { Text($0.tokens, format: .number.notation(.compactName)) }
-        }
-        Text("By day").font(.subheadline.bold())
-        ScrollView {
-          VStack(alignment: .leading, spacing: 2) {
-            ForEach(Self.byDay(buckets), id: \.day) { entry in
-              HStack {
-                Text(entry.day).font(.caption.monospaced())
-                Spacer()
-                Text(entry.cost, format: .currency(code: "USD")).font(.caption).monospacedDigit()
-              }
+      if summary != nil {
+        SettingsSection("By model") {
+          ForEach(Self.byModel(buckets)) { row in
+            SettingsRow(row.id) {
+              Text(row.tokens, format: .number.notation(.compactName)).font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
+              Text(row.cost, format: .currency(code: "USD")).font(Theme.Text.sm).monospacedDigit().frame(minWidth: 72, alignment: .trailing)
             }
           }
         }
-        .frame(maxHeight: 120)
-      } else if error == nil {
-        ProgressView()
+        SettingsSection("By day") {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+              ForEach(Self.byDay(buckets), id: \.day) { entry in
+                HStack {
+                  Text(entry.day).font(Theme.Text.mono)
+                  Spacer()
+                  Text(entry.cost, format: .currency(code: "USD")).font(Theme.Text.xs).monospacedDigit()
+                }
+              }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+          }
+          .frame(maxHeight: 240)
+        }
       }
     }
-    .padding()
     .task(id: days) { await load() }
   }
 
@@ -115,36 +118,24 @@ struct ScheduledTasksView: View {
   @State private var error: String?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("Prompts that run on a schedule or when a webhook is called.").foregroundStyle(.secondary)
-        Spacer()
-        Button("New task") { editing = .object([:]) }
-      }
-      if let error { Text(error).font(.caption).foregroundStyle(.red) }
-      List(tasks, id: \.self) { task in
+    SettingsSection("Scheduled tasks") {
+      SettingsGhostButton(icon: "plus", action: { editing = .object([:]) }) { Text("New task") }
+    } content: {
+      if tasks.isEmpty { SettingsRow("No scheduled tasks", description: "Prompts that run on a schedule or when a webhook is called.") }
+      ForEach(tasks, id: \.self) { task in
         let id = task.id ?? ""
-        HStack {
-          Toggle(
-            "",
-            isOn: Binding(
-              get: { task["enabled"]?.bool ?? false },
-              set: { value in Task { await call("scheduledTasks.setEnabled", ["id": .string(id), "enabled": .bool(value)]) } })
-          )
-          .labelsHidden()
-          VStack(alignment: .leading, spacing: 2) {
-            Text(task["title"]?.string ?? "").bold()
-            Text(Self.describe(task)).font(.caption).foregroundStyle(.secondary)
+        SettingsRow(task["title"]?.string ?? "", description: Self.describe(task)) {
+          SettingsIconButton(icon: "play", label: "Run now") { Task { await call("scheduledTasks.runNow", ["id": .string(id)]) } }
+          SettingsIconButton(icon: "pencil", label: "Edit") { editing = task }
+          SettingsIconButton(icon: "trash", label: "Delete", destructive: true) {
+            Task { await call("scheduledTasks.delete", ["id": .string(id)]) }
           }
-          Spacer()
-          Button("Run now") { Task { await call("scheduledTasks.runNow", ["id": .string(id)]) } }
-          Button("Edit") { editing = task }
-          Button("Delete", role: .destructive) { Task { await call("scheduledTasks.delete", ["id": .string(id)]) } }
+          SettingsSwitch(isOn: Binding(
+            get: { task["enabled"]?.bool ?? false },
+            set: { value in Task { await call("scheduledTasks.setEnabled", ["id": .string(id), "enabled": .bool(value)]) } }))
         }
-        .buttonStyle(.borderless)
       }
     }
-    .padding()
     .task { await reload() }
     .sheet(item: Binding(get: { editing.map(EditingTask.init) }, set: { editing = $0?.task })) { item in
       ScheduledTaskForm(model: model, task: item.task) { saved in
@@ -152,6 +143,7 @@ struct ScheduledTasksView: View {
         if saved { Task { await reload() } }
       }
     }
+    if let error { Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).padding(.horizontal, 16) }
   }
 
   private struct EditingTask: Identifiable {

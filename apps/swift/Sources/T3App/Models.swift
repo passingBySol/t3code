@@ -423,35 +423,40 @@ final class AppModel {
     if let settings = try? await connection.call("server.getSettings", payload: [:]) { serverSettings = settings }
   }
 
-  func refreshProvider(_ instanceId: String) async {
+  /// While Settings is open, `subscribeServerConfig` pushes provider checks,
+  /// update progress, and settings other clients write.
+  func followServerConfig() async {
+    await reloadConfig()
     guard let connection else { return }
     do {
-      _ = try await connection.call("server.refreshProviders", payload: ["instanceId": .string(instanceId), "fresh": true])
-      await reloadConfig()
-    } catch {
-      actionError = "\(error)"
-    }
+      for try await events in connection.stream("subscribeServerConfig", payload: [:]) {
+        for event in events {
+          switch event["type"]?.string {
+          case "snapshot":
+            if let config = event["config"] {
+              self.config = config
+              providers = ProviderOption.catalog(config)
+            }
+          case "providerStatuses": if let list = event["payload"]?["providers"] { applyProviders(list) }
+          case "settingsUpdated": if let settings = event["payload"]?["settings"] { serverSettings = settings }
+          default: break
+          }
+        }
+      }
+    } catch {}
   }
 
-  /// Settings → Providers: `server.updateSettings` with an instance upsert that
-  /// keeps the instance's stored config and changes only `enabled` / `binaryPath`.
-  func updateProvider(_ instanceId: String, driver: String, enabled: Bool? = nil, binaryPath: String?? = nil) async {
+  private func applyProviders(_ list: JSON) {
+    config = config.setting("providers", list)
+    providers = ProviderOption.catalog(config)
+  }
+
+  /// `server.refreshProviders` / `server.updateProvider` both answer with every provider.
+  func providerCall(_ method: String, _ payload: JSON) async {
     guard let connection else { return }
-    var instance = serverSettings["providerInstances"]?[instanceId] ?? ["driver": .string(driver)]
-    if let enabled { instance = instance.setting("enabled", .bool(enabled)) }
-    if let binaryPath {
-      let config = instance["config"] ?? .object([:])
-      let trimmed = binaryPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      instance = instance.setting("config", config.setting("binaryPath", trimmed.isEmpty ? nil : .string(trimmed)))
-    }
     do {
-      _ = try await connection.call(
-        "server.updateSettings",
-        payload: [
-          "patch": [:],
-          "providerInstanceMutation": ["operation": "upsert", "instanceId": .string(instanceId), "instance": instance],
-        ])
-      await reloadConfig()
+      if let list = try await connection.call(method, payload: payload)["providers"] { applyProviders(list) }
+      actionError = nil
     } catch {
       actionError = "\(error)"
     }

@@ -15,62 +15,64 @@ struct ConnectionsSettingsView: View {
   @State private var error: String?
 
   var body: some View {
-    Form {
-      Section("Pair a device") {
-        HStack {
-          TextField("Label (optional)", text: $label)
-          Button("Create pairing link") { Task { await create() } }
-        }
-        if let newLink {
-          HStack(alignment: .top, spacing: 12) {
-            if let qr = Self.qr(newLink.url) {
-              Image(nsImage: qr).interpolation(.none).resizable().frame(width: 128, height: 128)
+    SettingsSection("Pair a device") {
+      SettingsRow("Pairing link", description: "One use. Open it on the device, or scan the QR code.") {
+        TextField("", text: $label, prompt: Text("Label (optional)")).textFieldStyle(.roundedBorder).frame(width: 160)
+        Button("Create pairing link") { Task { await create() } }.controlSize(.small)
+      }
+      if let newLink {
+        HStack(alignment: .top, spacing: 12) {
+          if let qr = Self.qr(newLink.url) {
+            Image(nsImage: qr).interpolation(.none).resizable().frame(width: 128, height: 128)
+          }
+          VStack(alignment: .leading, spacing: 6) {
+            Text(newLink.url).font(Theme.Text.mono).textSelection(.enabled)
+            Text("One use, expires \(newLink.expires.prefix(16))").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
+            Button("Copy link") {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(newLink.url, forType: .string)
             }
-            VStack(alignment: .leading, spacing: 6) {
-              Text(newLink.url).font(.caption.monospaced()).textSelection(.enabled)
-              Text("One use, expires \(newLink.expires.prefix(16))").font(.caption).foregroundStyle(.secondary)
-              Button("Copy link") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(newLink.url, forType: .string)
-              }
-            }
+            .controlSize(.small)
           }
         }
+        .padding(16)
       }
-      Section("Devices with access") {
-        ForEach(clients, id: \.self) { client in
-          HStack {
-            Circle().fill(client["connected"]?.bool == true ? Color.green : Color.gray).frame(width: 7, height: 7)
-            VStack(alignment: .leading) {
-              Text(client["client"]?["label"]?.string ?? client["client"]?["deviceType"]?.string ?? "Device")
-                + Text(client["current"]?.bool == true ? " (this app)" : "").foregroundStyle(.secondary)
-              Text([client["client"]?["os"]?.string, client["client"]?["browser"]?.string, client["method"]?.string]
-                .compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if client["current"]?.bool != true {
-              Button("Revoke", role: .destructive) {
-                Task { await post("/api/auth/clients/revoke", ["sessionId": client["sessionId"] ?? .null]) }
-              }
-            }
-          }
-        }
-      }
-      Section("Open pairing links") {
-        if links.isEmpty { Text("None").foregroundStyle(.secondary) }
-        ForEach(links, id: \.self) { link in
-          HStack {
-            Text(link["label"]?.string ?? "Pairing link")
-            Text("expires \(link["expiresAt"]?.string?.prefix(16) ?? "")").font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Button("Revoke", role: .destructive) { Task { await post("/api/auth/pairing-links/revoke", ["id": link["id"] ?? .null]) } }
-          }
-        }
-      }
-      if let error { Text(error).foregroundStyle(.red).font(.caption) }
     }
-    .formStyle(.grouped)
     .task { await watch() }
+    SettingsSection("Devices with access") {
+      if clients.isEmpty { SettingsRow("None") }
+      ForEach(clients, id: \.self) { client in
+        HStack(spacing: 10) {
+          Circle().fill(client["connected"]?.bool == true ? Theme.success : Theme.mutedForeground.opacity(0.5)).frame(width: 7, height: 7)
+          VStack(alignment: .leading, spacing: 2) {
+            (Text(client["client"]?["label"]?.string ?? client["client"]?["deviceType"]?.string ?? "Device")
+              + Text(client["current"]?.bool == true ? " (this app)" : "").foregroundStyle(Theme.mutedForeground))
+              .font(Theme.Text.sm.weight(.medium))
+            Text([client["client"]?["os"]?.string, client["client"]?["browser"]?.string, client["method"]?.string]
+              .compactMap { $0 }.joined(separator: " · ")).font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
+          }
+          Spacer()
+          if client["current"]?.bool != true {
+            Button("Revoke", role: .destructive) {
+              Task { await post("/api/auth/clients/revoke", ["sessionId": client["sessionId"] ?? .null]) }
+            }
+            .controlSize(.small)
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+      }
+    }
+    SettingsSection("Open pairing links") {
+      if links.isEmpty { SettingsRow("None") }
+      ForEach(links, id: \.self) { link in
+        SettingsRow(link["label"]?.string ?? "Pairing link", description: "Expires \(link["expiresAt"]?.string?.prefix(16) ?? "")") {
+          Button("Revoke", role: .destructive) { Task { await post("/api/auth/pairing-links/revoke", ["id": link["id"] ?? .null]) } }
+            .controlSize(.small)
+        }
+      }
+    }
+    if let error { Text(error).foregroundStyle(Theme.error).font(Theme.Text.xs).padding(.horizontal, 16) }
   }
 
   /// state/auth.ts `applyAuthAccessStreamEvent`.
@@ -142,27 +144,31 @@ struct StorageSettingsView: View {
   @State private var error: String?
 
   var body: some View {
-    Form {
-      Section("Database") {
-        LabeledContent("Size", value: Self.bytes(database["databaseBytes"]?.number))
-        LabeledContent("Reclaimable", value: Self.bytes(database["reclaimableBytes"]?.number))
-        if database["incrementalVacuumEnabled"]?.bool == false, let command = database["compactCommand"]?.string {
-          Text("To reclaim space, run on the host: \(command)").font(.caption).textSelection(.enabled)
-        }
+    SettingsSection("Database") {
+      SettingsRow("Size") { value(Self.bytes(database["databaseBytes"]?.number)) }
+      SettingsRow("Reclaimable") { value(Self.bytes(database["reclaimableBytes"]?.number)) }
+      if database["incrementalVacuumEnabled"]?.bool == false, let command = database["compactCommand"]?.string {
+        SettingsRow("Reclaim space", description: "Run on the host: \(command)")
       }
-      Section("Cleanup") {
-        if !report.isNull {
-          let counts = report["counts"] ?? .null
-          Text("Last cleanup (\(report["trigger"]?.string ?? "")) \(report["finishedAt"]?.string?.prefix(16) ?? ""): removed \(Int(counts["removed"]?.number ?? 0)), kept \(Int(counts["kept"]?.number ?? 0)), failed \(Int(counts["failed"]?.number ?? 0)), freed \(Self.bytes(report["bytesFreed"]?.number))")
-            .font(.callout)
-        }
-        Button(running ? "Cleaning up…" : "Clean up now") { Task { await run() } }.disabled(running)
-      }
-      if let error { Text(error).foregroundStyle(.red).font(.caption) }
     }
-    .formStyle(.grouped)
     .task { await follow("server.getDatabaseStorage") { database = $0 } }
     .task { await follow("server.getStorageCleanupReport") { report = $0 } }
+    SettingsSection("Cleanup") {
+      SettingsRow("Worktrees and attachments", description: lastCleanup) {
+        Button(running ? "Cleaning up…" : "Clean up now") { Task { await run() } }.controlSize(.small).disabled(running)
+      }
+    }
+    if let error { Text(error).foregroundStyle(Theme.error).font(Theme.Text.xs).padding(.horizontal, 16) }
+  }
+
+  private var lastCleanup: String? {
+    guard !report.isNull else { return nil }
+    let counts = report["counts"] ?? .null
+    return "Last cleanup (\(report["trigger"]?.string ?? "")) \(report["finishedAt"]?.string?.prefix(16) ?? ""): removed \(Int(counts["removed"]?.number ?? 0)), kept \(Int(counts["kept"]?.number ?? 0)), failed \(Int(counts["failed"]?.number ?? 0)), freed \(Self.bytes(report["bytesFreed"]?.number))"
+  }
+
+  private func value(_ text: String) -> some View {
+    Text(text).font(Theme.Text.sm).foregroundStyle(Theme.mutedForeground).monospacedDigit()
   }
 
   static func bytes(_ value: Double?) -> String {
@@ -197,16 +203,19 @@ struct AppearanceSettingsView: View {
   @AppStorage("appearance") private var appearance = "system"
 
   var body: some View {
-    Form {
-      Picker("Appearance", selection: $appearance) {
-        Text("System").tag("system")
-        Text("Light").tag("light")
-        Text("Dark").tag("dark")
+    SettingsSection("Theme") {
+      SettingsRow("Appearance", description: "System follows your macOS setting.") {
+        Picker("Appearance", selection: $appearance) {
+          Text("System").tag("system")
+          Text("Light").tag("light")
+          Text("Dark").tag("dark")
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+        .onChange(of: appearance) { _, value in Self.apply(value) }
       }
-      .pickerStyle(.radioGroup)
-      .onChange(of: appearance) { _, value in Self.apply(value) }
     }
-    .formStyle(.grouped)
   }
 
   static func apply(_ value: String) {
