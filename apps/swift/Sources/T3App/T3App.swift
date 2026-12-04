@@ -36,6 +36,7 @@ struct T3App: App {
       CommandGroup(replacing: .appSettings) {
         Button("Settings…") { NotificationCenter.default.post(name: .showSettings, object: nil) }
           .keyboardShortcut(",", modifiers: .command)
+        T3ConnectMenuItem()
       }
       CommandGroup(replacing: .newItem) {
         let model = state.current
@@ -79,6 +80,7 @@ struct T3App: App {
         }
       }
     }
+    T3ConnectWindow(state: state)
   }
 }
 
@@ -95,7 +97,10 @@ struct RootView: View {
 
   var body: some View {
     if state.environments.isEmpty {
-      PairingView(state: state)
+      VStack(alignment: .leading, spacing: 0) {
+        PairingView(state: state)
+        T3ConnectView(state: state).padding(.horizontal, 32).frame(maxWidth: 520)
+      }
     } else if let model = state.current {
       let settingsModel = settingsEnvironment.flatMap(state.environment) ?? model
       NavigationSplitView {

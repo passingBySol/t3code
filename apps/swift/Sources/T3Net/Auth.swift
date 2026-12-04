@@ -45,6 +45,13 @@ public enum Auth {
   /// With `dpop`, the server binds a 1-hour token to that key instead; it is
   /// returned (and stored) as `"DPoP <token>"` so `RpcConnection` signs requests.
   public static func exchange(server: ServerAddress, credential: String, dpop: DPoPKey? = nil) async throws -> String {
+    try await exchangeWithExpiry(server: server, credential: credential, dpop: dpop).bearer
+  }
+
+  /// `exchange`, plus when the token lapses (`expires_in`).
+  public static func exchangeWithExpiry(
+    server: ServerAddress, credential: String, dpop: DPoPKey? = nil
+  ) async throws -> (bearer: String, expiresAt: Date) {
     var request = URLRequest(url: server.httpBase.appendingPathComponent("oauth/token"))
     request.httpMethod = "POST"
     if let dpop { request.setValue(dpop.proof(method: "POST", url: request.url!), forHTTPHeaderField: "DPoP") }
@@ -63,10 +70,12 @@ public enum Auth {
     request.httpBody = Data(body.percentEncodedQuery!.replacingOccurrences(of: "+", with: "%2B").utf8)
     let (data, response) = try await URLSession.shared.data(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    guard status == 200, let token = try JSON.parse(data)["access_token"]?.string else {
+    let issued = status == 200 ? try JSON.parse(data) : .null
+    guard let token = issued["access_token"]?.string else {
       throw RpcError.http(status, String(decoding: data, as: UTF8.self))
     }
-    return dpop == nil ? token : "DPoP \(token)"
+    let expiresAt = Date().addingTimeInterval(issued["expires_in"]?.number ?? 30 * 86_400)
+    return (dpop == nil ? token : "DPoP \(token)", expiresAt)
   }
 }
 

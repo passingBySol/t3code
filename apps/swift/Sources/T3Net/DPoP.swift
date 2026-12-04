@@ -14,6 +14,7 @@ public struct DPoPKey: Sendable {
   /// One key per install, kept in the keychain next to the saved tokens:
   /// environment tokens minted through T3 Connect are bound to it.
   public static let stored: DPoPKey = {
+    if Keychain.disabled { return DPoPKey() }
     let account = "dpop-key"
     var lookup = CredentialStore.query(account)
     lookup[kSecReturnData as String] = true

@@ -241,10 +241,19 @@ final class AppModel {
     config["environment"]?["label"]?.string ?? server.httpBase.host ?? key
   }
 
-  init(server: ServerAddress, bearer: String) {
+  /// Set for environments reached through T3 Connect, whose token lasts an hour.
+  @ObservationIgnored let lease: RelayLease?
+
+  init(server: ServerAddress, bearer: String, lease: RelayLease? = nil) {
     self.server = server
+    self.lease = lease
     installCycleTrigger()
-    connect(server: server, bearer: bearer)
+    lease?.onRenew = { [weak self] bearer in self?.connection?.updateCredential(bearer) }
+    if let lease, lease.needsRenewal {
+      Task { connect(server: server, bearer: (try? await lease.fresh()) ?? bearer) }
+    } else {
+      connect(server: server, bearer: bearer)
+    }
   }
 
   func disconnect() {
@@ -288,6 +297,7 @@ final class AppModel {
       self?.reconnectAttempt = attempt + 1
       try? await Task.sleep(for: .seconds(min(60, 2 << min(attempt, 5))), tolerance: .seconds(1))
       if !Task.isCancelled, let self, case .failed = self.phase {
+        let bearer = (try? await self.lease?.fresh()) ?? bearer
         self.connect(server: server, bearer: bearer)
         if let id = self.selectedThreadId { self.open(threadId: id) }
       }
@@ -1340,7 +1350,9 @@ final class AppState {
     }
     // `T3_SKIP_SAVED_SERVERS` keeps scripted runs of the local server off the keychain.
     if Debug.environment["T3_SKIP_SAVED_SERVERS"] == nil {
-      for (server, bearer) in CredentialStore.loadAll() { add(AppModel(server: server, bearer: bearer)) }
+      for (server, bearer) in CredentialStore.loadAll() {
+        add(AppModel(server: server, bearer: bearer, lease: RelayLease.restore(server: server, bearer: bearer)))
+      }
     }
     startLocalBackend()
   }
@@ -1416,8 +1428,10 @@ final class AppState {
 
   func remove(_ environment: AppModel, forget: Bool = true) {
     environment.disconnect()
+    environment.lease?.cancel()
     if forget {
       CredentialStore.remove(server: environment.server)
+      RelayLease.forget(environment.server)
       Task { await SshEnvironments.shared.forget(environment.server.httpBase) }
     }
     environments.removeAll { $0 === environment }

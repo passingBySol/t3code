@@ -35,14 +35,15 @@ public final class RpcConnection: @unchecked Sendable {
   private var pinger: Task<Void, Never>?
 
   public let server: ServerAddress
-  private let bearer: String
+  private var currentBearer: String
+  private var bearer: String { lock.withLock { currentBearer } }
   private let dpop: DPoPKey?
 
   /// `bearer` is a bearer token, or `"DPoP <token>"` from a proof-bound
   /// exchange (`Auth.exchange(dpop:)`), which signs every request with `dpop`.
   public init(server: ServerAddress, bearer: String, session: URLSession = .shared, dpop: DPoPKey? = nil) {
     self.server = server
-    self.bearer = bearer
+    self.currentBearer = bearer
     let dpop = bearer.hasPrefix("DPoP ") ? dpop ?? .stored : nil
     self.dpop = dpop
     var request = URLRequest(url: server.socketURL)
@@ -50,6 +51,10 @@ public final class RpcConnection: @unchecked Sendable {
     task = session.webSocketTask(with: request)
     task.maximumMessageSize = 256 * 1024 * 1024
   }
+
+  /// A renewed token for HTTP calls; the open socket stays authorized by the
+  /// server for as long as it is connected.
+  public func updateCredential(_ bearer: String) { lock.withLock { currentBearer = bearer } }
 
   public func start() {
     task.resume()

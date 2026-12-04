@@ -238,6 +238,75 @@ if arguments.first == "dpop-live", arguments.count == 3 {
   exit(failed ? 1 : 0)
 }
 
+// `t3-parity relay-live <relay> <clerk token> <environment>` runs the T3 Connect
+// client against harness/check-relay.ts: list, status, connect, use, renew.
+if arguments.first == "relay-live", arguments.count == 4 {
+  var failed = false
+  func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+    print("\(ok ? "ok  " : "FAIL") \(name) \(detail)")
+    failed = failed || !ok
+  }
+  let relayURL = URL(string: arguments[1])!
+  let clerkToken = arguments[2]
+  let environmentId = arguments[3]
+  let relay = Relay(url: relayURL, key: DPoPKey(), clerkToken: { clerkToken })
+  func stats() async throws -> JSON {
+    let (data, _) = try await URLSession.shared.data(from: relayURL.appendingPathComponent("control/stats"))
+    return try JSON.parse(data)
+  }
+  let listed = try await relay.environments()
+  check("lists the account's environments", listed.map(\.environmentId) == [environmentId], listed.map(\.label).joined())
+  let availability = try await relay.status(environmentId: environmentId)
+  check("status reports online", availability == .online)
+  let grant = try await relay.connect(environmentId: environmentId)
+  check("connect grants a DPoP environment token", grant.bearer.hasPrefix("DPoP "))
+  let lifetime = grant.expiresAt.timeIntervalSinceNow
+  check("environment token lasts about an hour", lifetime > 3000 && lifetime <= 3600, "\(Int(lifetime)) s")
+  check("one relay token covers status and connect", try await stats()["mints"]?.int == 1)
+  let connection = RpcConnection(server: grant.server, bearer: grant.bearer, dpop: relay.key)
+  connection.start()
+  let config = try await connection.call("server.getConfig", payload: [:])
+  check("WebSocket through the grant, server.getConfig", config["environment"]?["environmentId"]?.string == environmentId)
+  let session = try await connection.get("/api/auth/session")
+  check("HTTP with the grant", session["authenticated"]?.bool == true)
+  let renewed = try await relay.connect(environmentId: environmentId)
+  check("renewal issues a new token", renewed.bearer != grant.bearer)
+  connection.updateCredential(renewed.bearer)
+  let afterRenewal = try await connection.get("/api/auth/session")
+  check("HTTP after updateCredential", afterRenewal["authenticated"]?.bool == true)
+  let stillLive = try await connection.call("server.getConfig", payload: [:])
+  check("the open socket survives renewal", stillLive["environment"] != nil)
+  connection.close()
+  var reject = URLRequest(url: relayURL.appendingPathComponent("control/reject-next"))
+  reject.httpMethod = "POST"
+  _ = try await URLSession.shared.data(for: reject)
+  let retried = try await relay.status(environmentId: environmentId)
+  let counts = try await stats()
+  check(
+    "a rejected relay token is replaced once", retried == .online && counts["rejected"]?.int == 1 && counts["mints"]?.int == 2,
+    counts.serialized())
+  do {
+    _ = try await relay.connect(environmentId: "00000000-0000-4000-8000-000000000000")
+    check("unknown environment fails", false)
+  } catch {
+    check("unknown environment fails", true, "\(error)".prefix(60).description)
+  }
+  exit(failed ? 1 : 0)
+}
+
+// `T3_PAIRING_URL=x t3-parity clerk-probe` checks the Native API sign-in start
+// against the live T3 Clerk instance, up to the provider page (no account needed).
+// The variable keeps the probe's throwaway client out of the keychain.
+if arguments.first == "clerk-probe" {
+  let clerk = Clerk()
+  print("frontend API \(clerk.frontendAPI.absoluteString)")
+  let (signInId, url) = try await clerk.startOAuth(strategy: "oauth_github")
+  print("sign-in \(signInId.prefix(4))… opens \(url.host() ?? "?")\(url.path())")
+  print("native client issued: \(clerk.hasClient)")
+  print("signed-in user: \(String(describing: try await clerk.currentUser()))")
+  exit(url.host() == "github.com" && clerk.hasClient ? 0 : 1)
+}
+
 // `t3-parity pr-payloads` prints every pull request input, for schema checks.
 if arguments.first == "pr-payloads" {
   print(JSON.array(PullRequestRef.catalog.map { ["method": .string($0.method), "payload": $0.payload] }).serialized())
