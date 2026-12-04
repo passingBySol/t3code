@@ -26,6 +26,35 @@ public enum SettingsPatch {
     set("automaticGitFetchInterval", .number(Double(max(seconds, 0) * 1000)))
   }
 
+  /// Like `gitFetchInterval`; 0 turns background provider checks off.
+  public static func providerHealthInterval(seconds: Int) -> JSON {
+    set("providerHealthRefreshInterval", .number(Double(max(seconds, 0) * 1000)))
+  }
+
+  /// backgroundActivitySettings.ts `resolveServerBackgroundActivitySettings`
+  /// for one interval (`automaticGitFetchInterval` or
+  /// `providerHealthRefreshInterval`), in seconds: a custom profile's override,
+  /// else the base profile's preset. Settings saved before profiles existed
+  /// keep their top-level value.
+  public static func intervalSeconds(_ settings: JSON, _ key: String) -> Int {
+    let presets: [String: [String: Int]] = [
+      "performance": ["automaticGitFetchInterval": 15, "providerHealthRefreshInterval": 60],
+      "balanced": ["automaticGitFetchInterval": 30, "providerHealthRefreshInterval": 300],
+      "battery-saver": ["automaticGitFetchInterval": 0, "providerHealthRefreshInterval": 900],
+    ]
+    let activity = settings["backgroundActivity"]
+    let profile = activity?["profile"]?.string ?? "balanced"
+    let overrides = activity?["overrides"]?.object ?? [:]
+    if profile == "balanced", overrides.isEmpty, activity?["baseProfile"] == nil,
+      let legacy = settings[key]?.number
+    {
+      return Int(legacy / 1000)
+    }
+    let base = profile == "custom" ? activity?["baseProfile"]?.string ?? "balanced" : profile
+    if profile == "custom", let override = overrides[key]?.number { return Int(override / 1000) }
+    return presets[base]?[key] ?? presets["balanced"]![key]!
+  }
+
   /// Options are cleared because they belong to the previous model.
   public static func textGenerationModel(instanceId: String, model: String) -> JSON {
     set("textGenerationModelSelection", selection(instanceId: instanceId, model: model).setting("options", []))
@@ -147,7 +176,8 @@ public enum SettingsPatch {
       backgroundProfile("battery-saver"), set("newWorktreesStartFromOrigin", false),
       set("addProjectBaseDirectory", "~/code"), textGenerationModel(instanceId: "claudeAgent", model: "claude-haiku"),
       set("enableAgentBrowserAccess", false), set("defaultAutoPull", true), set("removeAgentCreditsOnMerge", true),
-      set("pullRequestMergeMethod", "squash"), set("pullRequestMergeMethod", .null), gitFetchInterval(seconds: 60),
+      set("pullRequestMergeMethod", "squash"), set("pullRequestMergeMethod", .null), gitFetchInterval(seconds: 60), providerHealthInterval(seconds: 0),
+      providerHealthInterval(seconds: 600),
       githubToken(current: ["github.com": "••••redacted"], host: " GHE.Acme.dev ", token: "ghp_example"),
       githubToken(current: nil, host: "github.com", token: ""),
       githubHost(current: hosts, host: "github.com", account: .some(nil)),

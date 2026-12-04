@@ -168,6 +168,18 @@ struct GeneralServerSettingsSections: View {
         }
         .settingsPicker()
       }
+      SettingsRow("Git fetch interval", description: "Refresh remote branch status in the background.") {
+        IntervalField(model: model, seconds: SettingsPatch.intervalSeconds(settings, "automaticGitFetchInterval"),
+          patch: SettingsPatch.gitFetchInterval)
+      }
+      SettingsRow(
+        "Provider health interval",
+        description:
+          "Refresh provider availability, versions, and auth state. Model catalog updates follow Provider update checks."
+      ) {
+        IntervalField(model: model, seconds: SettingsPatch.intervalSeconds(settings, "providerHealthRefreshInterval"),
+          patch: SettingsPatch.providerHealthInterval)
+      }
       SettingsToggleRow("Check providers for updates and new models", isOn: model.settingToggle("enableProviderUpdateChecks"))
       SettingsToggleRow("Continue interrupted threads after a server restart", isOn: model.settingToggle("continueThreadsAfterServerUpdate"))
       if let selection = settings["textGenerationModelSelection"], !selection.isNull {
@@ -258,12 +270,9 @@ struct SourceControlSettingsView: View {
     }
     SettingsSection("Git") {
       SettingsToggleRow("Automatically pull", isOn: model.settingToggle("defaultAutoPull"))
-      // Read-only: the server's RPC authorization re-decodes the decoded patch, so any
-      // Duration field answers with a Defect that drops the connection
-      // (auth/RpcAuthorization.ts `requiredScopesForSettingsUpdate`).
-      let seconds = (settings["automaticGitFetchInterval"]?.int ?? 30_000) / 1000
-      SettingsRow("Git fetch interval") {
-        Text(seconds == 0 ? "Off" : "\(seconds)s").font(Theme.Text.sm).foregroundStyle(Theme.mutedForeground)
+      SettingsRow("Git fetch interval", description: "Refresh remote branch status in the background.") {
+        IntervalField(model: model, seconds: SettingsPatch.intervalSeconds(settings, "automaticGitFetchInterval"),
+          patch: SettingsPatch.gitFetchInterval)
       }
       SettingsRow("Default merge method") {
         Picker("Default merge method", selection: model.settingChoice("pullRequestMergeMethod")) {
@@ -529,5 +538,21 @@ struct DiagnosticsSettingsView: View {
     self.processes = await processes ?? .null
     self.history = await history ?? .null
     self.traces = await traces ?? .null
+  }
+}
+
+/// Seconds for a background interval; 0 turns it off. Needs a server with the
+/// RpcAuthorization fix: older ones answer Duration patches with a Defect.
+struct IntervalField: View {
+  let model: AppModel
+  let seconds: Int
+  let patch: (Int) -> JSON
+
+  var body: some View {
+    SettingsTextField(value: String(seconds), width: 80) { text in
+      guard let value = Int(text.trimmingCharacters(in: .whitespaces)), value >= 0 else { return }
+      await model.updateSettings(patch(value))
+    }
+    Text(seconds == 0 ? "seconds (off)" : "seconds").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
   }
 }
