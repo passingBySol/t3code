@@ -258,6 +258,14 @@ actor TicketCache {
 }
 
 
+/// The user's browser profiles for views, which update when one is added or removed.
+@MainActor @Observable final class BrowserProfileStore {
+  static let shared = BrowserProfileStore()
+  private(set) var user = BrowserProfiles.user
+
+  func reload() { user = BrowserProfiles.user }
+}
+
 /// Browser profiles (`browserProfiles` / `browserDefaultProfileId` client
 /// settings). Each persistent profile gets its own website data store per
 /// environment, like the desktop's partitions; Incognito keeps nothing on disk.
@@ -284,11 +292,13 @@ enum BrowserProfiles {
   @MainActor static func add(name: String) -> String {
     let id = "profile-" + UUID().uuidString.prefix(8).lowercased()
     user.append((id, String(name.prefix(48))))
+    BrowserProfileStore.shared.reload()
     return id
   }
 
   @MainActor static func remove(_ id: String, environment: String) {
     user.removeAll { $0.id == id }
+    BrowserProfileStore.shared.reload()
     if defaultId == id { defaultId = "default" }
     WKWebsiteDataStore.remove(forIdentifier: identifier(id, environment: environment)) { _ in }
   }
@@ -485,6 +495,8 @@ struct PreviewPanel: View {
   @State private var address = ""
   @State private var naming = false
   @State private var profileName = ""
+  @AppStorage("browserDefaultProfileId") private var defaultProfileId = "default"
+  private let profiles = BrowserProfileStore.shared
 
   var body: some View {
     VStack(spacing: 0) {
@@ -494,31 +506,40 @@ struct PreviewPanel: View {
             ForEach(model.tabs.compactMap { $0["tabId"]?.string }, id: \.self) { tabId in
               let tab = model.tabs.first { $0["tabId"]?.string == tabId } ?? [:]
               HStack(spacing: 4) {
-                if tab["runtime"]?.string == "server" { Image(systemName: "server.rack").font(.caption2) }
-                if tab["profileId"]?.string == "incognito" { Image(systemName: "eyeglasses").font(.caption2) }
-                Text(Self.label(tab)).lineLimit(1).frame(maxWidth: 140)
-                Button { Task { await model.close(tabId) } } label: { Image(systemName: "xmark").font(.caption2) }
-                  .help("Close tab")
+                Button { model.selected = tabId } label: {
+                  HStack(spacing: 4) {
+                    if tab["runtime"]?.string == "server" {
+                      Image(systemName: "server.rack").font(.caption2).accessibilityLabel("Server browser")
+                    }
+                    if tab["profileId"]?.string == "incognito" {
+                      Image(systemName: "eyeglasses").font(.caption2).accessibilityLabel("Incognito")
+                    }
+                    Text(Self.label(tab)).lineLimit(1).frame(maxWidth: 140)
+                  }
+                  .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(tabId == model.selected ? .isSelected : [])
+                Button("Close tab", systemImage: "xmark") { Task { await model.close(tabId) } }
+                  .labelStyle(.iconOnly).font(.caption2).help("Close tab")
               }
               .font(.caption)
               .padding(.horizontal, 8).padding(.vertical, 4)
               .background(tabId == model.selected ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 5))
-              .contentShape(.rect)
-              .onTapGesture { model.selected = tabId }
             }
           }
         }
         Menu {
-          ForEach(BrowserProfiles.all, id: \.id) { profile in
+          ForEach(BrowserProfiles.builtIn + profiles.user, id: \.id) { profile in
             Button("New \(profile.name) tab") { Task { await model.open("", profileId: profile.id) } }
           }
           Divider()
-          Picker("Default profile", selection: Binding(get: { BrowserProfiles.defaultId }, set: { BrowserProfiles.defaultId = $0 })) {
-            ForEach(BrowserProfiles.all.filter { $0.id != "incognito" }, id: \.id) { Text($0.name).tag($0.id) }
+          Picker("Default profile", selection: $defaultProfileId) {
+            ForEach((BrowserProfiles.builtIn + profiles.user).filter { $0.id != "incognito" }, id: \.id) { Text($0.name).tag($0.id) }
           }
           Button("New profile…") { naming = true }
           Menu("Remove profile") {
-            ForEach(BrowserProfiles.user, id: \.id) { profile in
+            ForEach(profiles.user, id: \.id) { profile in
               Button(profile.name) {
                 BrowserProfiles.remove(profile.id, environment: model.environmentKey)
                 Task {
@@ -528,9 +549,9 @@ struct PreviewPanel: View {
               }
             }
           }
-          .disabled(BrowserProfiles.user.isEmpty)
+          .disabled(profiles.user.isEmpty)
         } label: {
-          Image(systemName: "plus")
+          Label("New tab", systemImage: "plus").labelStyle(.iconOnly)
         } primaryAction: {
           Task { await model.open("", profileId: BrowserProfiles.defaultId == "default" ? nil : BrowserProfiles.defaultId) }
         }
@@ -565,13 +586,17 @@ struct PreviewPanel: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(artifact.path, forType: .string)
           }
-          Button { model.artifact = nil } label: { Image(systemName: "xmark") }
+          Button("Dismiss", systemImage: "xmark") { model.artifact = nil }.labelStyle(.iconOnly)
         }
         .font(.caption).buttonStyle(.borderless).padding(8).background(.bar)
       }
       if let error = model.error {
-        Text(error).font(.caption).foregroundStyle(.red).lineLimit(3).padding(8)
-          .onTapGesture { model.error = nil }
+        Button { model.error = nil } label: {
+          Text(error).font(.caption).foregroundStyle(.red).lineLimit(3).padding(8)
+        }
+        .buttonStyle(.plain)
+        .help("Dismiss")
+        .accessibilityHint("Dismisses the error")
       }
     }
     .alert("New browser profile", isPresented: $naming) {
