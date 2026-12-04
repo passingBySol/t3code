@@ -88,6 +88,7 @@ struct ComposerView: View {
         }
         .buttonStyle(ComposerIconStyle())
         .help("Attach files or images (or drop or paste them here)")
+        .accessibilityLabel("Attach files")
         primaryAction
       }
       .padding(.leading, Zoom.px(8))
@@ -259,6 +260,7 @@ struct ComposerView: View {
       }
       .buttonStyle(ComposerCircleStyle(fill: Theme.error))
       .help("Interrupt")
+      .accessibilityLabel("Stop")
     } else {
       Button(action: send) {
         Image(systemName: running ? "arrow.turn.up.right" : "arrow.up").font(.scaled(13, weight: .bold))
@@ -266,6 +268,7 @@ struct ComposerView: View {
       .buttonStyle(ComposerCircleStyle(fill: Theme.primary))
       .keyboardShortcut(.return, modifiers: .command)
       .disabled(!canSend)
+      .accessibilityLabel(running ? "Steer" : "Send")
       .help(
         running
           ? (onQueue == nil
@@ -869,6 +872,7 @@ struct QueueView: View {
               }
               .disabled(index == 0)
               .help("Move up")
+              .accessibilityLabel("Move up")
               Button {
                 Task { await thread.moveQueued(entry.runId, before: index + 2 < queue.queued.count ? queue.queued[index + 2].runId : nil) }
               } label: {
@@ -876,6 +880,7 @@ struct QueueView: View {
               }
               .disabled(index == queue.queued.count - 1)
               .help("Move down")
+              .accessibilityLabel("Move down")
             }
             if queue.canPromoteToSteer {
               Button("Steer now") { Task { await thread.promoteQueued(entry.runId) } }
@@ -888,6 +893,7 @@ struct QueueView: View {
               Image(systemName: "xmark")
             }
             .help("Remove from queue")
+            .accessibilityLabel("Remove from queue")
           }
         }
         .buttonStyle(.borderless)

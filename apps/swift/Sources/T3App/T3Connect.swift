@@ -462,7 +462,7 @@ struct T3ConnectView: View {
         Spacer()
         if connect.loading { ProgressView().controlSize(.small) }
         Button { Task { await connect.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-          .buttonStyle(.borderless).help("Refresh")
+          .buttonStyle(.borderless).help("Refresh").accessibilityLabel("Refresh")
       }
       if let listError = connect.listError {
         HStack {

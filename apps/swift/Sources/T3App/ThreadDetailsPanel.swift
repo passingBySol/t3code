@@ -194,6 +194,7 @@ struct DetailsRow<Trailing: View, Menu: View>: View {
         SwiftUI.Menu { menu } label: {
           Image(systemName: "chevron.down").font(.scaled(11)).foregroundStyle(Theme.mutedForeground)
         }
+        .accessibilityLabel("More options for \(title)")
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .frame(width: Zoom.px(32))
       }

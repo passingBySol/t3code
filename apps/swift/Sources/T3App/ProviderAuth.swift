@@ -364,9 +364,12 @@ struct RedactedEmail: View {
   @State private var revealed = false
 
   var body: some View {
-    Text(value).lineLimit(1).blur(radius: revealed ? 0 : 3.5)
-      .onTapGesture { revealed.toggle() }
-      .help(revealed ? "Click to hide email" : "Click to reveal email")
+    Button { revealed.toggle() } label: {
+      Text(value).lineLimit(1).blur(radius: revealed ? 0 : 3.5)
+    }
+    .buttonStyle(.plain)
+    .help(revealed ? "Click to hide email" : "Click to reveal email")
+    .accessibilityLabel(revealed ? value : "Hidden email")
   }
 }
 

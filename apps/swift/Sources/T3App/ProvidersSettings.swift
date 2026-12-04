@@ -506,7 +506,11 @@ private struct ProviderListRow: View {
       }
       .opacity(!enabled && !selected && !hovered ? 0.6 : 1)
       .contentShape(Rectangle())
+      // Not a Button: the row holds the advisory button, and buttons do not nest.
       .onTapGesture(perform: select)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+      .accessibilityAction(.default, select)
       if override != nil {
         SettingsIconButton(icon: "arrow.uturn.backward", label: "Reset to the device setting") { setEnabled(nil) }
       }

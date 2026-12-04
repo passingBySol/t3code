@@ -120,9 +120,12 @@ struct ServerTabView: View {
       HStack(spacing: 6) {
         Button { stream.send(["type": "history", "delta": -1]) } label: { Image(systemName: "chevron.left") }
           .disabled(!stream.controlling || tab["canGoBack"]?.bool != true)
+          .accessibilityLabel("Back")
         Button { stream.send(["type": "history", "delta": 1]) } label: { Image(systemName: "chevron.right") }
           .disabled(!stream.controlling || tab["canGoForward"]?.bool != true)
+          .accessibilityLabel("Forward")
         Button { stream.send(["type": "reload"]) } label: { Image(systemName: "arrow.clockwise") }.disabled(!stream.controlling)
+          .accessibilityLabel("Reload")
         TextField("URL", text: $address)
           .textFieldStyle(.roundedBorder)
           .disabled(!stream.controlling)
@@ -176,6 +179,7 @@ struct ServerTabView: View {
         .foregroundStyle(stream.controlling ? Theme.primary : .primary)
     }
     .help(label)
+    .accessibilityLabel(label)
     .disabled(!stream.canOperate || stream.controller == "another-viewer")
   }
 

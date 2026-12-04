@@ -247,9 +247,13 @@ struct RootView: View {
       .font(Theme.Text.sm)
       .overlay(alignment: .bottom) {
         if let error = model.actionError {
-          Text(error).font(.caption).foregroundStyle(.red).padding(8)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6)).padding()
-            .onTapGesture { model.actionError = nil }
+          Button { model.actionError = nil } label: {
+            Text(error).font(.caption).foregroundStyle(.red).padding(8)
+              .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+          }
+          .buttonStyle(.plain)
+          .accessibilityHint("Dismisses the error")
+          .padding()
         }
       }
     }

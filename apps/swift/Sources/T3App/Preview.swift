@@ -657,7 +657,7 @@ struct PreviewViewMenu: View {
       Button("Clear Cookies") { clear("cookies") }
       Button("Clear Cache") { clear("cache") }
     } label: {
-      Image(systemName: "ellipsis.circle")
+      Label("View options", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
     }
     .menuStyle(.borderlessButton).fixedSize().help("View options")
   }
@@ -707,23 +707,28 @@ private struct LocalTabView: View {
     VStack(spacing: 0) {
       HStack(spacing: 6) {
         Button { browser.webView.goBack() } label: { Image(systemName: "chevron.left") }.disabled(!browser.canGoBack)
+          .accessibilityLabel("Back")
         Button { browser.webView.goForward() } label: { Image(systemName: "chevron.right") }.disabled(!browser.canGoForward)
+          .accessibilityLabel("Forward")
         Button { if browser.loading { browser.webView.stopLoading() } else { browser.webView.reload() } } label: {
           Image(systemName: browser.loading ? "xmark" : "arrow.clockwise")
         }
+        .accessibilityLabel(browser.loading ? "Stop loading" : "Reload")
         TextField("URL", text: $address)
           .textFieldStyle(.roundedBorder)
           .focused($addressFocused)
           .onSubmit { browser.navigate(address) }
         Button { pick() } label: { Image(systemName: "cursorarrow.rays") }
           .help(browser.picking ? "Picking: click an element, Esc cancels" : "Pick an element for the composer")
+          .accessibilityLabel("Pick an element")
           .foregroundStyle(browser.picking ? Theme.primary : .primary)
-        Button { capture() } label: { Image(systemName: "camera") }.help("Screenshot")
+        Button { capture() } label: { Image(systemName: "camera") }.help("Screenshot").accessibilityLabel("Screenshot")
         Button { record() } label: {
           Image(systemName: browser.recording == nil ? "record.circle" : "stop.circle.fill")
             .foregroundStyle(browser.recording == nil ? Color.primary : Color.red)
         }
         .help(browser.recording == nil ? "Record" : "Stop recording")
+        .accessibilityLabel(browser.recording == nil ? "Record" : "Stop recording")
         PreviewViewMenu(
           zoom: browser.zoom, appearance: browser.appearance, viewport: tab["viewport"],
           setZoom: { browser.zoom = $0 }, setAppearance: { browser.appearance = $0 },

@@ -231,13 +231,16 @@ struct ThreadView: View {
             if detailsInline { showingDetails.toggle() } else { showingDetailsPopover.toggle() }
           }
           .help("Toggle thread details")
+          .accessibilityLabel("Thread details")
           .popover(isPresented: $showingDetailsPopover, arrowEdge: .bottom) { detailsPanel }
           PanelToggle(icon: "rectangle.bottomthird.inset.filled", on: shell != nil) {
             shell = shell == nil ? terminal() : nil
           }
           .help("Toggle terminal drawer (\(Shortcuts.shared.label("terminal.toggle") ?? ""))")
+          .accessibilityLabel("Terminal")
           PanelToggle(icon: "rectangle.righthalf.inset.filled", on: showingPreview) { showingPreview.toggle() }
             .help("Toggle browser panel (\(Shortcuts.shared.label("preview.toggle") ?? ""))")
+            .accessibilityLabel("Browser")
         }
       }
       .sharedBackgroundHidden()
@@ -329,7 +332,7 @@ struct ThreadView: View {
 
   private var findBar: some View {
     HStack(spacing: Zoom.px(6)) {
-      Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+      Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
       TextField("Find in thread", text: $findQuery)
         .textFieldStyle(.roundedBorder)
         .onSubmit { Task { found = await model.find(findQuery, index: found.entryId == nil ? 0 : found.index + 1) } }
@@ -337,8 +340,10 @@ struct ThreadView: View {
         .font(.ui(.caption)).foregroundStyle(.secondary).monospacedDigit()
       Button { Task { found = await model.find(findQuery, index: max(0, found.index - 1)) } } label: { Image(systemName: "chevron.up") }
         .disabled(found.total == 0)
+        .accessibilityLabel("Previous match")
       Button { Task { found = await model.find(findQuery, index: (found.index + 1) % max(found.total, 1)) } } label: { Image(systemName: "chevron.down") }
         .disabled(found.total == 0)
+        .accessibilityLabel("Next match")
       Button("Done") {
         finding = false
         found = ThreadModel.FindResult()
@@ -452,6 +457,7 @@ struct PanelToggle: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityAddTraits(on ? .isSelected : [])
     .onHover { hovering = $0 }
   }
 }

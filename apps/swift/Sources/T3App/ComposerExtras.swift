@@ -200,6 +200,7 @@ private struct StashMenuRow: View {
         Image(systemName: "trash").font(.scaled(10))
       }
       .buttonStyle(.plain)
+      .accessibilityLabel("Delete saved prompt")
       .foregroundStyle(Theme.mutedForeground)
       .opacity(hovering ? 1 : 0)
       .help("Delete saved prompt")
