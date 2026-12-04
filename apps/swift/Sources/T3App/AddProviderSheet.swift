@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import T3Core
 
@@ -591,16 +592,35 @@ struct AcpRegistrySearch: View {
 }
 
 /// A registry agent's icon, or the generic mark while it loads or if it fails.
+/// Registry icons are SVG, which `AsyncImage` does not decode but `NSImage` does.
 struct AcpAgentIcon: View {
   let url: URL?
+  @State private var image: NSImage?
+
+  @MainActor private static let cache = NSCache<NSURL, NSImage>()
 
   var body: some View {
-    AsyncImage(url: url) { phase in
-      if let image = phase.image {
-        image.renderingMode(.template).resizable().scaledToFit().foregroundStyle(Theme.mutedForeground)
+    Group {
+      if let image {
+        Image(nsImage: image).renderingMode(.template).resizable().scaledToFit()
       } else {
-        Image(systemName: "cpu").foregroundStyle(Theme.mutedForeground)
+        Image(systemName: "cpu")
       }
+    }
+    .foregroundStyle(Theme.mutedForeground)
+    .task(id: url) {
+      guard let url else { return }
+      if let cached = Self.cache.object(forKey: url as NSURL) {
+        image = cached
+        return
+      }
+      // AcpRegistryIcon.tsx: images only, at most 512 KB.
+      guard let (data, response) = try? await URLSession.shared.data(from: url),
+        (response as? HTTPURLResponse)?.statusCode == 200, response.mimeType?.hasPrefix("image/") == true,
+        data.count <= 512 * 1024, let loaded = NSImage(data: data)
+      else { return }
+      Self.cache.setObject(loaded, forKey: url as NSURL)
+      image = loaded
     }
   }
 }
