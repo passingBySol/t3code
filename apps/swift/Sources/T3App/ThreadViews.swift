@@ -200,9 +200,7 @@ struct ThreadView: View {
     .background(Theme.background)
     .navigationTitle(model.deleted ? "Deleted thread" : model.title)
     .toolbar(removing: .title)
-    // The web header is opaque; the macOS 26 toolbar is glass and shows text scrolling under it.
-    .toolbarBackground(Theme.background, for: .windowToolbar)
-    .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+    .opaqueTitleBar(Theme.background)
     .modifier(PreviewHost(threadId: model.threadId, shown: $showingPreview))
     .shortcutHandlers(handlers)
     .toolbar {
@@ -397,6 +395,19 @@ struct ThreadView: View {
 extension ToolbarContent {
   @ToolbarContentBuilder func sharedBackgroundHidden() -> some ToolbarContent {
     if #available(macOS 26.0, *) { self.sharedBackgroundVisibility(.hidden) } else { self }
+  }
+}
+
+extension View {
+  /// The web header is opaque, but a `toolbarBackground` would also cover the
+  /// sidebar's part of the toolbar, where the sidebar fill must show. So the
+  /// toolbar stays transparent and this column paints the strip under it,
+  /// over any content scrolled up there.
+  func opaqueTitleBar(_ color: Color) -> some View {
+    toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+      .overlay(alignment: .top) {
+        color.frame(height: 0).ignoresSafeArea(edges: .top).allowsHitTesting(false)
+      }
   }
 }
 

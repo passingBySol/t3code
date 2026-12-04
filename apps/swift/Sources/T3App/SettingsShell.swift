@@ -138,7 +138,7 @@ struct SettingsSidebar: View {
       SettingsNavRow(title: "Back", icon: "arrow.left", selected: false) { page = nil }
     }
     .padding(8)
-    .background(Theme.sidebar)
+    .background(Theme.sidebar.ignoresSafeArea())
     .navigationSplitViewColumnWidth(min: 220, ideal: 280)
     .background(windowAnchor)
     .onAppear(perform: installSlashShortcut)
@@ -242,8 +242,7 @@ struct SettingsDetail: View {
     .background(Theme.background)
     .navigationTitle("Settings")
     .toolbar(removing: .title)
-    .toolbarBackground(Theme.background, for: .windowToolbar)
-    .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+    .opaqueTitleBar(Theme.background)
     .toolbar {
       ToolbarItem(placement: .navigation) {
         HStack(spacing: 10) {

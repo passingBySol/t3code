@@ -160,9 +160,10 @@ enum ProjectTint {
   }
 }
 
-/// Lucide glyphs SF Symbols lacks (git-pull-request, chart-no-axes-column), on lucide's 24-unit grid.
+/// Lucide glyphs SF Symbols lacks (git-pull-request, chart-no-axes-column,
+/// panel-left, panel-left-close), on lucide's 24-unit grid.
 struct LucideGlyph: Shape {
-  enum Kind { case pullRequest, usage }
+  enum Kind { case pullRequest, usage, panelLeft, panelLeftClose }
   let kind: Kind
 
   func path(in rect: CGRect) -> Path {
@@ -181,6 +182,15 @@ struct LucideGlyph: Shape {
       for (x, top) in [(18.0, 10.0), (12, 4), (6, 14)] {
         path.move(to: CGPoint(x: x, y: 20))
         path.addLine(to: CGPoint(x: x, y: top))
+      }
+    case .panelLeft, .panelLeftClose:
+      path.addRoundedRect(in: CGRect(x: 3, y: 3, width: 18, height: 18), cornerSize: CGSize(width: 2, height: 2))
+      path.move(to: CGPoint(x: 9, y: 3))
+      path.addLine(to: CGPoint(x: 9, y: 21))
+      if kind == .panelLeftClose {
+        path.move(to: CGPoint(x: 16, y: 15))
+        path.addLine(to: CGPoint(x: 13, y: 12))
+        path.addLine(to: CGPoint(x: 16, y: 9))
       }
     }
     let scale = min(rect.width, rect.height) / 24

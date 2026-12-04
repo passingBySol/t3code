@@ -15,11 +15,11 @@ struct ServersSidebar: View {
   var body: some View {
     VStack(spacing: 0) {
       SidebarSearchHeader(state: state, query: $query) { step = SidebarStep(count: step.count + 1, delta: $0) }
-        .padding(.horizontal, Zoom.px(8))
-        .padding(.vertical, Zoom.px(4))
+        // SidebarGroup's `p-2` under the 52px title bar row.
+        .padding(Zoom.px(8))
       SidebarView(state: state, query: query.trimmingCharacters(in: .whitespacesAndNewlines), step: step)
     }
-    .background(Theme.sidebar)
+    .background(Theme.sidebar.ignoresSafeArea())
     .navigationSplitViewColumnWidth(min: Zoom.px(220), ideal: Zoom.px(280))
     .onChange(of: Zoom.shared.factor) { old, new in SidebarColumn.rescale(by: new / old) }
     .safeAreaInset(edge: .bottom, spacing: 0) {

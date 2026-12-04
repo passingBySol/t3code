@@ -139,8 +139,7 @@ struct RootView: View {
     }
     var handlers: [String: () -> Bool] = [
       "sidebar.toggle": {
-        // Same slide as the toolbar button; a bare assignment snaps.
-        withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+        toggleSidebar()
         return true
       },
       "navigation.back": { state.navigate(-1) },
@@ -186,6 +185,11 @@ struct RootView: View {
     return handlers
   }
 
+  /// A bare assignment snaps; the web slides the sidebar.
+  private func toggleSidebar() {
+    withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+  }
+
   var body: some View {
     if state.environments.isEmpty {
       VStack(alignment: .leading, spacing: 0) {
@@ -195,36 +199,24 @@ struct RootView: View {
     } else if let model = state.current {
       let settingsModel = settingsEnvironment.flatMap(state.environment) ?? model
       NavigationSplitView(columnVisibility: $columns) {
-        if settingsPage != nil {
-          SettingsSidebar(page: $settingsPage)
-        } else {
-          ServersSidebar(state: state, addServer: { addingServer = true })
+        Group {
+          if settingsPage != nil {
+            SettingsSidebar(page: $settingsPage)
+          } else {
+            ServersSidebar(state: state, addServer: { addingServer = true })
+          }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { SidebarTitleBar(toggle: toggleSidebar) }
+        .toolbar(removing: .sidebarToggle)
       } detail: {
-        if let page = settingsPage {
-          SettingsDetail(
-            state: state, page: page, model: settingsModel, environmentKey: $settingsEnvironment,
-            projectKey: $settingsProject, close: { settingsPage = nil })
-        } else if let thread = model.thread {
-          ThreadView(
-            model: thread, providers: model.providers,
-            context: ThreadContext(
-              projectTitle: thread.projectId.flatMap { model.project($0)?["title"]?.string } ?? "",
-              environmentLabel: model.label,
-              editors: model.config["availableEditors"]?.array?.compactMap(\.string) ?? [],
-              cwd: thread.worktreePath ?? thread.projectId.flatMap { model.project($0)?["workspaceRoot"]?.string }),
-            openThread: { model.open(threadId: $0) },
-            sourceControl: { model.sourceControl(projectId: thread.projectId, threadId: thread.threadId, worktreePath: thread.worktreePath) },
-            terminal: { model.terminal(projectId: thread.projectId, threadId: thread.threadId, worktreePath: thread.worktreePath) },
-            assist: model.composerAssist(projectId: thread.projectId, cwd: thread.worktreePath)
-          ).id(model.key + thread.threadId)
-        } else if let projectId = model.draftProjectId {
-          DraftView(model: model, projectId: projectId)
-        } else {
-          ContentUnavailableView(
-            "No thread selected", systemImage: "bubble.left.and.text.bubble.right",
-            description: Text("Pick a thread, or press ⌘N to start one."))
-        }
+        detail(model: model, settingsModel: settingsModel)
+          .toolbar {
+            // The web keeps the toggle where it was once the sidebar is hidden.
+            if columns == .detailOnly {
+              ToolbarItem(placement: .navigation) { SidebarToggleButton(open: false, action: toggleSidebar) }
+                .sharedBackgroundHidden()
+            }
+          }
       }
       .environment(\.rpcConnection, model.viewConnection)
       .sheet(isPresented: $showingPalette) {
@@ -257,6 +249,33 @@ struct RootView: View {
           .padding()
         }
       }
+    }
+  }
+
+  @ViewBuilder private func detail(model: AppModel, settingsModel: AppModel) -> some View {
+    if let page = settingsPage {
+      SettingsDetail(
+        state: state, page: page, model: settingsModel, environmentKey: $settingsEnvironment,
+        projectKey: $settingsProject, close: { settingsPage = nil })
+    } else if let thread = model.thread {
+      ThreadView(
+        model: thread, providers: model.providers,
+        context: ThreadContext(
+          projectTitle: thread.projectId.flatMap { model.project($0)?["title"]?.string } ?? "",
+          environmentLabel: model.label,
+          editors: model.config["availableEditors"]?.array?.compactMap(\.string) ?? [],
+          cwd: thread.worktreePath ?? thread.projectId.flatMap { model.project($0)?["workspaceRoot"]?.string }),
+        openThread: { model.open(threadId: $0) },
+        sourceControl: { model.sourceControl(projectId: thread.projectId, threadId: thread.threadId, worktreePath: thread.worktreePath) },
+        terminal: { model.terminal(projectId: thread.projectId, threadId: thread.threadId, worktreePath: thread.worktreePath) },
+        assist: model.composerAssist(projectId: thread.projectId, cwd: thread.worktreePath)
+      ).id(model.key + thread.threadId)
+    } else if let projectId = model.draftProjectId {
+      DraftView(model: model, projectId: projectId)
+    } else {
+      ContentUnavailableView(
+        "No thread selected", systemImage: "bubble.left.and.text.bubble.right",
+        description: Text("Pick a thread, or press ⌘N to start one."))
     }
   }
 }
