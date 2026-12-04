@@ -21,6 +21,7 @@ struct ServersSidebar: View {
     }
     .background(Theme.sidebar)
     .navigationSplitViewColumnWidth(min: Zoom.px(220), ideal: Zoom.px(280))
+    .onChange(of: Zoom.shared.factor) { old, new in SidebarColumn.rescale(by: new / old) }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let model = state.current { SidebarFooter(model: model, addServer: addServer) }
     }
@@ -776,5 +777,26 @@ struct ThreadRowView: View, Equatable {
     if recedes { return Theme.mutedForeground }
     if thread.unread || thread.status == "input" { return Theme.foreground }
     return Theme.foreground.opacity(thread.status == "failed" ? 0.95 : 0.9)
+  }
+}
+
+/// The split view keeps the sidebar's current width when the zoom changes,
+/// so zoomed rows would clip; scale the divider by the same ratio instead.
+@MainActor enum SidebarColumn {
+  static func rescale(by ratio: CGFloat) {
+    guard let root = NSApplication.shared.windows.first(where: \.isVisible)?.contentView,
+      let split = outermostSplitView(in: root), let sidebar = split.arrangedSubviews.first
+    else { return }
+    split.setPosition((sidebar.frame.width * ratio).rounded(), ofDividerAt: 0)
+  }
+
+  private static func outermostSplitView(in root: NSView) -> NSSplitView? {
+    var queue = [root]
+    while !queue.isEmpty {
+      let view = queue.removeFirst()
+      if let split = view as? NSSplitView, split.isVertical { return split }
+      queue += view.subviews
+    }
+    return nil
   }
 }

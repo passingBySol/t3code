@@ -59,8 +59,9 @@ enum Theme {
 /// scaled as a bitmap. Views that read it re-render when it changes.
 @Observable final class Zoom: @unchecked Sendable {
   static let shared = Zoom()
-  /// Chromium's 50%–300% range (levels −3.5 … 6 are 53%–299%).
-  static let levels: ClosedRange<Double> = -3.5...6
+  /// 53%–207% (Chromium allows 300%, but past about 200% the sidebar and
+  /// the chat lane no longer fit a laptop window side by side).
+  static let levels: ClosedRange<Double> = -3.5...4
 
   private(set) var level = UserDefaults.standard.double(forKey: "zoomLevel") {
     didSet { UserDefaults.standard.set(level, forKey: "zoomLevel") }
@@ -71,6 +72,7 @@ enum Theme {
   /// `T3_ZOOM_LEVEL` overrides the saved level, for scripted snapshots.
   private init() {
     if let forced = Double(Debug.environment["T3_ZOOM_LEVEL"] ?? "") { level = forced }
+    level = min(max(level, Self.levels.lowerBound), Self.levels.upperBound)
   }
 
   func zoomIn() { level = min(Self.levels.upperBound, level + 0.5) }
