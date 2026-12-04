@@ -48,7 +48,7 @@ final class PullRequestModel {
         cursor = slice["nextCursor"]?.string
         if cursor == nil { break }
       }
-      files = DiffFile.parse(patch)
+      files = await DiffFile.parsed(patch)
     } catch {
       self.error = Self.message(error)
       files = []
@@ -577,9 +577,11 @@ struct PullRequestsView: View {
     do {
       let result = try await connection.call(
         "pullRequests.list", payload: PullRequestRef.list(projectIds: projectIds, state: state, query: query))
+      guard !Task.isCancelled else { return }
       entries = result["entries"]?.array ?? []
       error = nil
     } catch {
+      guard !Task.isCancelled else { return }
       self.error = PullRequestModel.message(error)
     }
   }

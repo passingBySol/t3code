@@ -86,14 +86,17 @@ struct UsageSettingsView: View {
     let until = Date()
     let since = Calendar.current.date(byAdding: .day, value: -(days - 1), to: until)!
     do {
-      summary = try await connection.call(
+      let result = try await connection.call(
         "server.getUsageSummary",
         payload: [
           "sinceDay": .string(formatter.string(from: since)), "untilDay": .string(formatter.string(from: until)),
           "timeZone": .string(TimeZone.current.identifier),
         ])
+      guard !Task.isCancelled else { return }
+      summary = result
       error = nil
     } catch {
+      guard !Task.isCancelled else { return }
       self.error = "\(error)"
     }
   }

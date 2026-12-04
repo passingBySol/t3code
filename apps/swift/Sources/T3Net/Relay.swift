@@ -35,6 +35,7 @@ public final class Relay: @unchecked Sendable {
   private let clerkToken: @Sendable () async throws -> String
   private let lock = NSLock()
   private var cached: (token: String, expiresAt: Date)?
+  private var inFlight: Task<String, Error>?
 
   /// Discovery asks for both so one token covers status and connect (discovery.ts).
   static let scope = "environment:connect environment:status"
@@ -86,7 +87,12 @@ public final class Relay: @unchecked Sendable {
     return Grant(server: server, bearer: bearer, expiresAt: expiresAt)
   }
 
-  public func reset() { lock.withLock { cached = nil } }
+  public func reset() {
+    lock.withLock {
+      cached = nil
+      inFlight = nil
+    }
+  }
 
   /// A relay call with a cached DPoP token; a rejected one is replaced once
   /// (`runDpopRequest`).
@@ -111,8 +117,20 @@ public final class Relay: @unchecked Sendable {
   }
 
   /// Reused while it has more than 5 s left (managedRelay.ts); the relay issues 30-minute tokens.
+  /// Concurrent callers share one fetch.
   func accessToken() async throws -> String {
-    if let cached = lock.withLock({ cached }), cached.expiresAt > Date().addingTimeInterval(5) { return cached.token }
+    let (token, pending) = lock.withLock { () -> (String?, Task<String, Error>?) in
+      if let cached, cached.expiresAt > Date().addingTimeInterval(5) { return (cached.token, nil) }
+      if inFlight == nil { inFlight = Task { try await self.issueToken() } }
+      return (nil, inFlight)
+    }
+    if let token { return token }
+    let fetch = pending!
+    defer { lock.withLock { if inFlight == fetch { inFlight = nil } } }
+    return try await fetch.value
+  }
+
+  private func issueToken() async throws -> String {
     let endpoint = url.appendingPathComponent("v1/client/dpop-token")
     var request = URLRequest(url: endpoint)
     request.httpMethod = "POST"

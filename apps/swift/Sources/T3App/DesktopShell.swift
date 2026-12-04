@@ -287,14 +287,15 @@ final class AppControlSocket: @unchecked Sendable {
     self.handler = handler
     source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .utility))
     source.setEventHandler { [weak self] in self?.accept() }
+    // Only after the source lets go of the fd; closing it first races an in-flight accept.
+    source.setCancelHandler {
+      close(fd)
+      unlink(path)
+    }
     source.resume()
   }
 
-  func stop() {
-    source.cancel()
-    close(fd)
-    unlink(path)
-  }
+  func stop() { source.cancel() }
 
   private static func unixAddress(_ path: String) -> sockaddr_un? {
     var addr = sockaddr_un()

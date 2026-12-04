@@ -282,6 +282,9 @@ struct DiffFile: Identifiable {
   let additions: Int
   let deletions: Int
 
+  /// `parse` on the concurrent pool: a large diff takes long enough to drop frames.
+  @concurrent static func parsed(_ diff: String) async -> [DiffFile] { parse(diff) }
+
   static func parse(_ diff: String) -> [DiffFile] {
     var files: [DiffFile] = []
     var path = ""

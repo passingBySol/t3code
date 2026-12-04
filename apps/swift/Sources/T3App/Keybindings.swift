@@ -140,6 +140,10 @@ private struct KeyRecorder: NSViewRepresentable {
 
   func makeCoordinator() -> Coordinator { Coordinator() }
 
+  static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+    coordinator.update(active: false) { _ in }
+  }
+
   @MainActor final class Coordinator {
     private var monitor: Any?
 

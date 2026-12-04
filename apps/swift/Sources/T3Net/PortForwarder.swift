@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Synchronization
 
 /// Makes a remote environment's `localhost:<port>` reachable on this Mac, like
 /// the desktop's PortForwarder.ts: a listener on `127.0.0.1:<remotePort>` (any
@@ -11,6 +12,14 @@ public final class PortForwarder: @unchecked Sendable {
   private let listener: NWListener
   private let tunnelURL: @Sendable () async throws -> URL
   private let queue = DispatchQueue(label: "t3.port-forward")
+  /// Accepted connections by their local side, so `stop()` closes them; nil once stopped.
+  private let links = Mutex<[ObjectIdentifier: Link]?>([:])
+
+  private struct Link {
+    let local: NWConnection
+    var setup: Task<Void, Never>?
+    var remote: URLSessionWebSocketTask?
+  }
 
   /// `tunnelURL` returns a fresh `ws(s)://…/api/preview-tunnel?port=N&wsTicket=…`.
   public static func start(remotePort: Int, tunnelURL: @escaping @Sendable () async throws -> URL) async throws -> PortForwarder {
@@ -50,18 +59,48 @@ public final class PortForwarder: @unchecked Sendable {
     return self
   }
 
-  public func stop() { listener.cancel() }
+  /// Closes the listener and every connection it accepted.
+  public func stop() {
+    listener.cancel()
+    let open = links.withLock { links in
+      defer { links = nil }
+      return links.map { Array($0.values) } ?? []
+    }
+    for link in open {
+      link.setup?.cancel()
+      link.remote?.cancel(with: .goingAway, reason: nil)
+      link.local.cancel()
+    }
+  }
 
   private func accept(_ local: NWConnection) {
+    let id = ObjectIdentifier(local)
+    let tracked = links.withLock { links in
+      links?[id] = Link(local: local)
+      return links != nil
+    }
+    guard tracked else { return local.cancel() }
+    local.stateUpdateHandler = { [weak self] state in
+      switch state {
+      case .cancelled, .failed: _ = self?.links.withLock { $0?.removeValue(forKey: id) }
+      default: break
+      }
+    }
     local.start(queue: queue)
-    Task {
-      guard let url = try? await tunnelURL() else { return local.cancel() }
+    let setup = Task {
+      guard let url = try? await tunnelURL(), !Task.isCancelled else { return local.cancel() }
       let remote = URLSession.shared.webSocketTask(with: url)
       remote.maximumMessageSize = 16 * 1024 * 1024
+      let open = links.withLock { links in
+        links?[id]?.remote = remote
+        return links?[id] != nil
+      }
+      guard open else { return local.cancel() }
       remote.resume()
       pumpLocal(local, remote)
       pumpRemote(remote, local)
     }
+    links.withLock { $0?[id]?.setup = setup }
   }
 
   private func pumpLocal(_ local: NWConnection, _ remote: URLSessionWebSocketTask) {

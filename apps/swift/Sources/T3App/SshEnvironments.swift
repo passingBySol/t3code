@@ -362,22 +362,26 @@ final class SshEnvironments {
     let deadline = DispatchWorkItem { process.terminate() }
     DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
     defer { deadline.cancel() }
-    return await withCheckedContinuation { done in
-      DispatchQueue.global().async {
-        if let stdin { input.fileHandleForWriting.write(Data(stdin.utf8)) }
-        try? input.fileHandleForWriting.close()
-        // Both pipes drain at once, or a full stderr buffer would stall ssh.
-        let errorData = OutputBox()
-        let errorRead = DispatchGroup()
-        DispatchQueue.global().async(group: errorRead) {
-          errorData.data = errors.fileHandleForReading.readDataToEndOfFile()
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { done in
+        DispatchQueue.global().async {
+          if let stdin { input.fileHandleForWriting.write(Data(stdin.utf8)) }
+          try? input.fileHandleForWriting.close()
+          // Both pipes drain at once, or a full stderr buffer would stall ssh.
+          let errorData = OutputBox()
+          let errorRead = DispatchGroup()
+          DispatchQueue.global().async(group: errorRead) {
+            errorData.data = errors.fileHandleForReading.readDataToEndOfFile()
+          }
+          let stdout = output.fileHandleForReading.readDataToEndOfFile()
+          process.waitUntilExit()
+          errorRead.wait()
+          done.resume(
+            returning: (process.terminationStatus, String(decoding: stdout, as: UTF8.self), String(decoding: errorData.data, as: UTF8.self)))
         }
-        let stdout = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        errorRead.wait()
-        done.resume(
-          returning: (process.terminationStatus, String(decoding: stdout, as: UTF8.self), String(decoding: errorData.data, as: UTF8.self)))
       }
+    } onCancel: {
+      process.terminate()
     }
   }
 }

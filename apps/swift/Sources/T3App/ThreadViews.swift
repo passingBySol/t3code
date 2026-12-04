@@ -455,7 +455,7 @@ struct DiffView: View {
     ])
     .task {
       do {
-        files = DiffFile.parse(try await thread.diff(checkpointId: target.checkpointId))
+        files = await DiffFile.parsed(try await thread.diff(checkpointId: target.checkpointId))
       } catch {
         self.error = "Could not load the diff: \(error)"
       }

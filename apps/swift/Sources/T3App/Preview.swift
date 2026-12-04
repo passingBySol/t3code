@@ -40,16 +40,19 @@ final class PreviewModel {
 
   func run() async {
     let events = connection.stream("subscribePreviewEvents", payload: [:])
-    Task { await relist() }
-    Task {
-      capabilities = (try? await connection.call("server.getConfig", payload: [:]))?["environment"]?["capabilities"] ?? .null
-      if capabilities["serverBrowser"]?.bool == true { await BrowserProfiles.report(to: connection) }
-    }
+    async let listed: Void = relist()
+    async let configured: Void = loadCapabilities()
     do {
       for try await chunk in events { for event in chunk { apply(event) } }
     } catch {
       if !Task.isCancelled { self.error = "\(error)" }
     }
+    _ = await (listed, configured)
+  }
+
+  private func loadCapabilities() async {
+    capabilities = (try? await connection.call("server.getConfig", payload: [:]))?["environment"]?["capabilities"] ?? .null
+    if capabilities["serverBrowser"]?.bool == true { await BrowserProfiles.report(to: connection) }
   }
 
   private func relist() async {
@@ -190,17 +193,31 @@ final class PreviewModel {
     guard Debug.environment["T3_FORCE_PORT_FORWARD"] != nil || !Loopback.isLoopback(connection.server.httpBase.host() ?? ""),
       capabilities["loopbackTunnel"]?.bool != false, let port = Loopback.port(of: url)
     else { return url }
-    var forwards = Self.forwards[environmentKey] ?? [:]
+    let forwards = Self.forwards[environmentKey] ?? [:]
     // Already on one of this environment's local ports.
     if forwards.values.contains(where: { $0.localPort == port }) { return url }
     if let forward = forwards[port] { return Loopback.rewrite(url, localPort: forward.localPort) }
+    // Concurrent resolves of one port share a start, so only one listener binds.
+    let key = "\(environmentKey)|\(port)"
+    let starting = Self.starting[key] ?? {
+      let tunnel = tunnelURL(port: port)
+      let task = Task { try await PortForwarder.start(remotePort: port, tunnelURL: tunnel) }
+      Self.starting[key] = task
+      return task
+    }()
     do {
-      let forward = try await PortForwarder.start(remotePort: port, tunnelURL: tunnelURL(port: port))
-      forwards[port] = forward
-      Self.forwards[environmentKey] = forwards
-      Debug.trace("forwarding \(environmentKey) localhost:\(port) on localhost:\(forward.localPort)")
-      return Loopback.rewrite(url, localPort: forward.localPort)
+      let started = try await starting.value
+      if Self.starting[key] == starting { Self.starting[key] = nil }
+      // The first resolve to resume records it; the rest find it here.
+      if let forward = Self.forwards[environmentKey]?[port] {
+        if forward !== started { started.stop() }
+        return Loopback.rewrite(url, localPort: forward.localPort)
+      }
+      Self.forwards[environmentKey, default: [:]][port] = started
+      Debug.trace("forwarding \(environmentKey) localhost:\(port) on localhost:\(started.localPort)")
+      return Loopback.rewrite(url, localPort: started.localPort)
     } catch {
+      if Self.starting[key] == starting { Self.starting[key] = nil }
       self.error = "Could not forward localhost:\(port): \(error)"
       return url
     }
@@ -208,6 +225,8 @@ final class PreviewModel {
 
   /// Per environment, for the app's lifetime, like the desktop's forwards.
   private static var forwards: [String: [Int: PortForwarder]] = [:]
+  /// In-flight `PortForwarder.start` by "<environment>|<port>".
+  private static var starting: [String: Task<PortForwarder, Error>] = [:]
 
   private func tunnelURL(port: Int) -> @Sendable () async throws -> URL {
     let connection = connection
@@ -381,7 +400,11 @@ final class LocalBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     webView.configuration.websiteDataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {}
   }
 
-  func stopRecording() { recording?.stop { _ in } }
+  func stopRecording() {
+    guard let recorder = recording else { return }
+    recording = nil
+    Task { _ = await recorder.stop() }
+  }
 
   private func send(_ status: PreviewNavStatus) {
     url = status.url
@@ -732,7 +755,7 @@ private struct LocalTabView: View {
   private func record() {
     if let recorder = browser.recording {
       browser.recording = nil
-      recorder.stop { url in MainActor.assumeIsolated { model.artifact = url } }
+      Task { model.artifact = await recorder.stop() }
     } else {
       do { browser.recording = try PageRecorder(webView: browser.webView) } catch { model.error = "\(error)" }
     }

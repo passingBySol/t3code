@@ -35,28 +35,64 @@ extension NSImage {
 
 /// Records a hosted tab to H.264 by snapshotting the page at 30 fps
 /// (`DEFAULT_BROWSER_RECORDING_FRAME_RATE`). The timer only runs while recording,
-/// and a frame is skipped while the previous snapshot is still pending.
+/// and a frame is skipped while the previous one is still being written.
 @MainActor
 final class PageRecorder {
   private let webView: WKWebView
-  private let writer: AVAssetWriter
-  private let input: AVAssetWriterInput
-  private let adaptor: AVAssetWriterInputPixelBufferAdaptor
-  private let size: CGSize
+  private let frames: FrameWriter
   private let started = Date()
   private var timer: Timer?
   private var pending = false
-  private let url: URL
 
   static let frameRate = 30.0
 
   init(webView: WKWebView) throws {
     self.webView = webView
-    url = try Artifacts.url(kind: "recording", ext: "mp4")
+    let url = try Artifacts.url(kind: "recording", ext: "mp4")
     let scale = webView.window?.backingScaleFactor ?? 2
     // H.264 wants even dimensions.
     func even(_ value: CGFloat) -> CGFloat { CGFloat(Int(min(value * scale, 3840)) & ~1) }
-    size = CGSize(width: max(2, even(webView.bounds.width)), height: max(2, even(webView.bounds.height)))
+    let size = CGSize(width: max(2, even(webView.bounds.width)), height: max(2, even(webView.bounds.height)))
+    frames = try FrameWriter(url: url, size: size)
+    timer = Timer.scheduledTimer(withTimeInterval: 1 / Self.frameRate, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.capture() }
+    }
+  }
+
+  /// Only the snapshot needs the main actor; drawing and encoding run in `FrameWriter`.
+  private func capture() {
+    guard !pending else { return }
+    pending = true
+    let time = CMTime(seconds: Date().timeIntervalSince(started), preferredTimescale: 600)
+    Task { [weak self] in
+      guard let self else { return }
+      defer { self.pending = false }
+      guard let image = try? await self.webView.takeSnapshot(configuration: nil).cgImage, self.timer != nil else { return }
+      await self.frames.append(image, at: time)
+    }
+  }
+
+  /// The finished file, or nil if writing failed or it was already stopped.
+  func stop() async -> URL? {
+    guard let timer else { return nil }
+    timer.invalidate()
+    self.timer = nil
+    return await frames.finish()
+  }
+}
+
+/// The asset writer side of `PageRecorder`, off the main actor.
+private actor FrameWriter {
+  private let url: URL
+  private let size: CGSize
+  private let writer: AVAssetWriter
+  private let input: AVAssetWriterInput
+  private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+  private var finished = false
+
+  init(url: URL, size: CGSize) throws {
+    self.url = url
+    self.size = size
     writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
     input = AVAssetWriterInput(mediaType: .video, outputSettings: [
       AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
@@ -69,42 +105,29 @@ final class PageRecorder {
     writer.add(input)
     guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     writer.startSession(atSourceTime: .zero)
-    timer = Timer.scheduledTimer(withTimeInterval: 1 / Self.frameRate, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.capture() }
-    }
   }
 
-  private func capture() {
-    guard !pending, input.isReadyForMoreMediaData else { return }
-    pending = true
-    let time = CMTime(seconds: Date().timeIntervalSince(started), preferredTimescale: 600)
-    webView.takeSnapshot(with: nil) { [weak self] image, _ in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        self.pending = false
-        guard let image = image?.cgImage, let pool = self.adaptor.pixelBufferPool, self.timer != nil else { return }
-        var buffer: CVPixelBuffer?
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
-        guard let buffer else { return }
-        CVPixelBufferLockBaseAddress(buffer, [])
-        let context = CGContext(
-          data: CVPixelBufferGetBaseAddress(buffer), width: Int(self.size.width), height: Int(self.size.height),
-          bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
-          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        context?.draw(image, in: CGRect(origin: .zero, size: self.size))
-        CVPixelBufferUnlockBaseAddress(buffer, [])
-        self.adaptor.append(buffer, withPresentationTime: time)
-      }
-    }
+  func append(_ image: CGImage, at time: CMTime) {
+    guard !finished, input.isReadyForMoreMediaData, let pool = adaptor.pixelBufferPool else { return }
+    var buffer: CVPixelBuffer?
+    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+    guard let buffer else { return }
+    CVPixelBufferLockBaseAddress(buffer, [])
+    let context = CGContext(
+      data: CVPixelBufferGetBaseAddress(buffer), width: Int(size.width), height: Int(size.height),
+      bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    context?.draw(image, in: CGRect(origin: .zero, size: size))
+    CVPixelBufferUnlockBaseAddress(buffer, [])
+    adaptor.append(buffer, withPresentationTime: time)
   }
 
-  func stop(_ done: @escaping @Sendable (URL?) -> Void) {
-    timer?.invalidate()
-    timer = nil
+  func finish() async -> URL? {
+    guard !finished else { return nil }
+    finished = true
     input.markAsFinished()
-    let url = url
-    nonisolated(unsafe) let writer = writer
-    writer.finishWriting { done(writer.status == .completed ? url : nil) }
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in writer.finishWriting { done.resume() } }
+    return writer.status == .completed ? url : nil
   }
 }
 

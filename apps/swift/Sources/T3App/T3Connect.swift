@@ -1,5 +1,6 @@
 import AuthenticationServices
 import SwiftUI
+import os
 import T3Core
 import T3Net
 
@@ -152,14 +153,22 @@ final class T3Connect {
   /// The provider page in the user's browser, returning on `t3code://app/`.
   private func openAuthSession(_ url: URL) async throws -> URL {
     try await withCheckedThrowingContinuation { continuation in
+      // A session that fails to start may still call its completion handler.
+      let pending = OSAllocatedUnfairLock<CheckedContinuation<URL, Error>?>(initialState: continuation)
+      let resume: @Sendable (Result<URL, Error>) -> Void = { result in
+        pending.withLock { pending in
+          defer { pending = nil }
+          return pending
+        }?.resume(with: result)
+      }
       let session = ASWebAuthenticationSession(url: url, callback: .customScheme("t3code")) { callback, error in
-        if let callback { continuation.resume(returning: callback) } else {
-          continuation.resume(throwing: error ?? ClerkError.rejected("The sign-in window closed."))
+        if let callback { resume(.success(callback)) } else {
+          resume(.failure(error ?? ClerkError.rejected("The sign-in window closed.")))
         }
       }
       session.presentationContextProvider = anchor
       authSession = session
-      if !session.start() { continuation.resume(throwing: ClerkError.rejected("Could not open the sign-in window.")) }
+      if !session.start() { resume(.failure(ClerkError.rejected("Could not open the sign-in window."))) }
     }
   }
 
@@ -244,6 +253,7 @@ final class RelayLease {
   var onRenew: ((String) -> Void)?
   private var timer: Task<Void, Never>?
   private var renewal: Task<String, Error>?
+  private var cancelled = false
 
   /// `T3_LEASE_RENEW_BEFORE=3590` renews ten seconds in, for scripted checks.
   static let skew = Double(Debug.environment["T3_LEASE_RENEW_BEFORE"] ?? "") ?? 60
@@ -277,6 +287,8 @@ final class RelayLease {
     if let renewal { return try await renewal.value }
     let running = Task { @MainActor in
       let grant = try await T3Connect.shared.relay.connect(environmentId: self.environmentId)
+      // Cancelled while renewing: the environment is gone, so keep nothing.
+      guard !self.cancelled else { throw CancellationError() }
       self.bearer = grant.bearer
       self.expiresAt = grant.expiresAt
       self.save()
@@ -290,18 +302,29 @@ final class RelayLease {
   }
 
   /// One wakeup per token lifetime; the continuous clock fires promptly after sleep.
-  private func schedule() {
+  /// A failed renewal retries after 5 s, doubling up to 5 minutes.
+  private func schedule(attempt: Int = 0) {
     timer?.cancel()
-    let delay = max(0, expiresAt.timeIntervalSinceNow - Self.skew)
+    guard !cancelled else { return }
+    let delay = attempt == 0 ? max(0, expiresAt.timeIntervalSinceNow - Self.skew) : min(300, 5 * pow(2, Double(attempt - 1)))
     timer = Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay), tolerance: .seconds(5))
       guard !Task.isCancelled, let self else { return }
       Debug.trace("renewing T3 Connect token for \(self.environmentId)")
-      _ = try? await self.renew()
+      do {
+        _ = try await self.renew()
+      } catch {
+        guard !Task.isCancelled else { return }
+        self.schedule(attempt: attempt + 1)
+      }
     }
   }
 
-  func cancel() { timer?.cancel() }
+  func cancel() {
+    cancelled = true
+    timer?.cancel()
+    renewal?.cancel()
+  }
 
   // MARK: Persistence: the token in the keychain with the other servers, the rest here.
 

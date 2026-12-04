@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import T3Net
+import os
 
 /// Starts and supervises this Mac's own T3 server, as the desktop app does
 /// (`apps/desktop/src/backend`): `node bin.mjs --bootstrap-fd 3` with the
@@ -363,10 +364,10 @@ final class LocalBackend {
       throw LocalBackendError(
         "This build has no bundled server. Set the server entry (apps/server/dist/bin.mjs) in Settings → Server.")
     }
-    let node =
+    var node =
       configured("T3CODE_NODE", Key.node)
       ?? [bundled + "/node"].first(where: manager.isExecutableFile(atPath:))
-      ?? loginShellNode()
+    if node == nil { node = await loginShellNode() }
     guard let node, manager.isExecutableFile(atPath: node) else {
       throw LocalBackendError("Node.js was not found. Install it, or set its path in Settings → Server.")
     }
@@ -376,7 +377,7 @@ final class LocalBackend {
   /// A Finder-launched app has a bare PATH, so ask the login shell. Asking
   /// Node for its own path skips version-manager shims that would sit between
   /// this app and the server.
-  private nonisolated static func loginShellNode() -> String? {
+  private nonisolated static func loginShellNode() async -> String? {
     let shell = getpwuid(getuid()).map { String(cString: $0.pointee.pw_shell) } ?? "/bin/zsh"
     let process = Process()
     process.executableURL = URL(fileURLWithPath: shell)
@@ -385,13 +386,25 @@ final class LocalBackend {
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
     process.standardInput = FileHandle.nullDevice
-    guard (try? process.run()) != nil else { return nil }
-    let child = process.processIdentifier
-    let timeout = DispatchWorkItem { kill(child, SIGKILL) }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
-    let data = output.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    timeout.cancel()
+    let data: Data? = await withCheckedContinuation { done in
+      // Drains as the shell writes, so a chatty profile cannot fill the pipe; EOF means it exited.
+      let collected = OSAllocatedUnfairLock(initialState: Data())
+      output.fileHandleForReading.readabilityHandler = { handle in
+        let chunk = handle.availableData
+        guard chunk.isEmpty else { return collected.withLock { $0.append(chunk) } }
+        handle.readabilityHandler = nil
+        done.resume(returning: collected.withLock { $0 })
+      }
+      do {
+        try process.run()
+      } catch {
+        output.fileHandleForReading.readabilityHandler = nil
+        return done.resume(returning: nil)
+      }
+      let child = process.processIdentifier
+      DispatchQueue.global().asyncAfter(deadline: .now() + 10) { if process.isRunning { kill(child, SIGKILL) } }
+    }
+    guard let data else { return nil }
     return String(decoding: data, as: UTF8.self).split(separator: "\n").last { $0.hasPrefix("/") }.map(String.init)
   }
 

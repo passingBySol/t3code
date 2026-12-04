@@ -238,6 +238,8 @@ final class AppModel {
   @ObservationIgnored private var shellTask: Task<Void, Never>?
   @ObservationIgnored var capabilities: JSON = .null
   @ObservationIgnored private var reconnectAttempt = 0
+  /// While the shell subscription runs; only then may a publish set `phase`.
+  @ObservationIgnored private var streamAlive = false
 
   /// One environment (server). `AppState` holds several.
   let server: ServerAddress
@@ -262,7 +264,11 @@ final class AppModel {
     installCycleTrigger()
     lease?.onRenew = { [weak self] bearer in self?.connection?.updateCredential(bearer) }
     if let lease, lease.needsRenewal {
-      Task { connect(server: server, bearer: (try? await lease.fresh()) ?? bearer) }
+      // Tracked so `disconnect()` during the renewal stops it from connecting.
+      shellTask = Task {
+        let bearer = (try? await lease.fresh()) ?? bearer
+        if !Task.isCancelled { connect(server: server, bearer: bearer) }
+      }
     } else {
       connect(server: server, bearer: bearer)
     }
@@ -270,16 +276,19 @@ final class AppModel {
 
   func disconnect() {
     shellTask?.cancel()
+    streamAlive = false
     connection?.close()
     thread?.stop()
   }
 
   func connect(server: ServerAddress, bearer: String) {
+    shellTask?.cancel()
+    self.connection?.close()
     let connection = RpcConnection(server: server, bearer: bearer)
     self.connection = connection
     connection.start()
     phase = .connecting
-    shellTask?.cancel()
+    streamAlive = false
     shellTask = Task { [weak self] in
       if let config = try? await connection.call("server.getConfig", payload: [:]) {
         self?.capabilities = config["environment"]?["capabilities"] ?? .null
@@ -288,9 +297,12 @@ final class AppModel {
       }
       // New-thread defaults and the environment's default theme read these.
       if let settings = try? await connection.call("server.getSettings", payload: [:]) { self?.serverSettings = settings }
+      guard !Task.isCancelled else { return }
+      let failure: String
       do {
         var input: [String: JSON] = ["requestCompletionMarker": true]
         if let sequence = self?.shell.snapshot?["snapshotSequence"] { input["afterSequence"] = sequence }
+        self?.streamAlive = true
         for try await items in connection.stream("orchestration.subscribeShell", payload: .object(input)) {
           guard let self else { return }
           self.shell.apply(items: items)
@@ -301,20 +313,25 @@ final class AppModel {
           }
           self.scriptedDraft()
         }
-        self?.phase = .failed("The server ended the shell subscription.")
+        failure = "The server ended the shell subscription."
       } catch {
-        self?.phase = .failed("\(error)")
+        failure = "\(error)"
       }
+      // Cancelled by `connect` or `disconnect`, which own the state from here.
+      guard !Task.isCancelled, let self else { return }
+      // A publish still queued in the coalescer must not report this as live.
+      self.streamAlive = false
+      self.phase = .failed(failure)
       // Back off while the host stays unreachable: a fixed short retry kept a
       // laptop waking every 2 s for as long as the server was down.
-      let attempt = self?.reconnectAttempt ?? 0
-      self?.reconnectAttempt = attempt + 1
+      let attempt = self.reconnectAttempt
+      self.reconnectAttempt = attempt + 1
       try? await Task.sleep(for: .seconds(min(60, 2 << min(attempt, 5))), tolerance: .seconds(1))
-      if !Task.isCancelled, let self, case .failed = self.phase {
-        let bearer = (try? await self.lease?.fresh()) ?? bearer
-        self.connect(server: server, bearer: bearer)
-        if let id = self.selectedThreadId { self.open(threadId: id) }
-      }
+      guard !Task.isCancelled else { return }
+      let bearer = (try? await self.lease?.fresh()) ?? bearer
+      guard !Task.isCancelled else { return }
+      self.connect(server: server, bearer: bearer)
+      if let id = self.selectedThreadId { self.open(threadId: id) }
     }
   }
 
@@ -721,8 +738,10 @@ final class AppModel {
 
   private func publishShell() {
     guard let snapshot = shell.snapshot else { return }
-    phase = shell.status == .live ? .live : .connecting
-    if shell.status == .live { reconnectAttempt = 0 }
+    if streamAlive {
+      phase = shell.status == .live ? .live : .connecting
+      if shell.status == .live { reconnectAttempt = 0 }
+    }
     subagentCounts = Sidebar.subagentCounts(snapshot)
     let next = Sidebar.shelves(snapshot, now: Date(), workingShelf: ClientSettings.workingShelf).map {
       ProjectSection($0, environment: key, subagents: { [subagentCounts] _ in subagentCounts })
@@ -1089,7 +1108,8 @@ final class ThreadModel {
   func commandOutput(itemId: String) -> AsyncThrowingStream<(text: String, running: Bool), Error> {
     let frames = connection.stream(
       "orchestration.subscribeCommandOutput", payload: ["threadId": .string(threadId), "itemId": .string(itemId)])
-    return AsyncThrowingStream { continuation in
+    // Each element carries the whole output, so a slow reader only needs the latest.
+    return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
       let task = Task {
         var output = TerminalOutputState.empty
         do {
@@ -1384,12 +1404,24 @@ final class AppState {
       return
     }
     // `T3_SKIP_SAVED_SERVERS` keeps scripted runs of the local server off the keychain.
-    if Debug.environment["T3_SKIP_SAVED_SERVERS"] == nil {
-      for (server, bearer) in CredentialStore.loadAll() {
+    guard Debug.environment["T3_SKIP_SAVED_SERVERS"] == nil else {
+      startLocalBackend()
+      return
+    }
+    Task {
+      for (server, bearer) in await Self.loadSavedServers() {
         add(AppModel(server: server, bearer: bearer, lease: RelayLease.restore(server: server, bearer: bearer)))
       }
+      startLocalBackend()
     }
-    startLocalBackend()
+  }
+
+  /// Keychain reads can block for a while at launch, so they stay off the main actor.
+  @concurrent nonisolated private static func loadSavedServers() async -> [(ServerAddress, String)] {
+    let saved = CredentialStore.loadAll()
+    // `RpcConnection` reads the proof key for relay-minted tokens.
+    if saved.contains(where: { $0.1.hasPrefix("DPoP ") }) { _ = DPoPKey.stored }
+    return saved
   }
 
   func add(_ environment: AppModel) {

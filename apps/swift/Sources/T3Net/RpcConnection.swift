@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import T3Core
 
 public enum RpcError: Error, CustomStringConvertible {
@@ -19,31 +20,34 @@ public enum RpcError: Error, CustomStringConvertible {
 /// (.repos/effect-smol/packages/effect/src/rpc/RpcMessage.ts).
 ///
 /// The server waits for an Ack after every Chunk, so a stream only advances
-/// after its consumer acknowledged the previous chunk.
-public final class RpcConnection: @unchecked Sendable {
+/// after its consumer asked for the next chunk (`RpcStream`).
+public final class RpcConnection: Sendable {
   private enum Route {
     case stream(AsyncThrowingStream<[JSON], Error>.Continuation)
     case call(CheckedContinuation<JSON, Error>)
   }
 
+  private struct State {
+    var routes: [String: Route] = [:]
+    var nextId = 1
+    var lastFrame = ContinuousClock.now
+    var closedReason: String?
+    var pinger: Task<Void, Never>?
+    var bearer: String
+  }
+
   private let task: URLSessionWebSocketTask
-  private let lock = NSLock()
-  private var routes: [String: Route] = [:]
-  private var nextId = 1
-  private var lastFrame = ContinuousClock.now
-  private var closedReason: String?
-  private var pinger: Task<Void, Never>?
+  private let state: Mutex<State>
 
   public let server: ServerAddress
-  private var currentBearer: String
-  private var bearer: String { lock.withLock { currentBearer } }
+  private var bearer: String { state.withLock { $0.bearer } }
   private let dpop: DPoPKey?
 
   /// `bearer` is a bearer token, or `"DPoP <token>"` from a proof-bound
   /// exchange (`Auth.exchange(dpop:)`), which signs every request with `dpop`.
   public init(server: ServerAddress, bearer: String, session: URLSession = .shared, dpop: DPoPKey? = nil) {
     self.server = server
-    self.currentBearer = bearer
+    state = Mutex(State(bearer: bearer))
     let dpop = bearer.hasPrefix("DPoP ") ? dpop ?? .stored : nil
     self.dpop = dpop
     var request = URLRequest(url: server.socketURL)
@@ -52,20 +56,25 @@ public final class RpcConnection: @unchecked Sendable {
     task.maximumMessageSize = 256 * 1024 * 1024
   }
 
+  deinit {
+    state.withLock { $0.pinger }?.cancel()
+    task.cancel(with: .goingAway, reason: nil)
+  }
+
   /// A renewed token for HTTP calls; the open socket stays authorized by the
   /// server for as long as it is connected.
-  public func updateCredential(_ bearer: String) { lock.withLock { currentBearer = bearer } }
+  public func updateCredential(_ bearer: String) { state.withLock { $0.bearer = bearer } }
 
   public func start() {
     task.resume()
     receive()
     // Pings every 5s; 15s without any frame means the host is gone
     // (packages/client-runtime/src/rpc/protocol.ts).
-    pinger = Task { [weak self] in
+    let pinger = Task { [weak self] in
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(5))
         guard let self else { return }
-        let silent = self.lock.withLock { ContinuousClock.now - self.lastFrame }
+        let silent = self.state.withLock { ContinuousClock.now - $0.lastFrame }
         if silent > .seconds(15) {
           self.close(reason: "stopped responding for 15s")
           return
@@ -73,25 +82,28 @@ public final class RpcConnection: @unchecked Sendable {
         self.send(["_tag": "Ping"])
       }
     }
+    state.withLock { $0.pinger = pinger }
   }
 
   public func close(reason: String = "closed by client") {
-    pinger?.cancel()
+    state.withLock { $0.pinger }?.cancel()
     task.cancel(with: .normalClosure, reason: nil)
     fail(reason: reason)
   }
 
   /// A streaming RPC. Each element is one Chunk's values.
-  public func stream(_ tag: String, payload: JSON) -> AsyncThrowingStream<[JSON], Error> {
-    AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
-      let id = register(.stream(continuation))
+  public func stream(_ tag: String, payload: JSON) -> RpcStream {
+    let id = nextRequestId()
+    let base = AsyncThrowingStream<[JSON], Error>(bufferingPolicy: .unbounded) { continuation in
       continuation.onTermination = { [weak self] reason in
         guard case .cancelled = reason, let self else { return }
-        if self.lock.withLock({ self.routes.removeValue(forKey: id) }) != nil {
-          self.send(["_tag": "Interrupt", "requestId": .string(id), "interruptors": []])
-        }
+        if self.state.withLock({ $0.routes.removeValue(forKey: id) }) != nil { self.interrupt(id) }
       }
-      send(request(id: id, tag: tag, payload: payload))
+      if register(id, .stream(continuation)) { send(request(id: id, tag: tag, payload: payload)) }
+    }
+    return RpcStream(base: base) { [weak self] in
+      guard let self, self.state.withLock({ $0.routes[id] != nil }) else { return }
+      self.send(["_tag": "Ack", "requestId": .string(id)])
     }
   }
 
@@ -152,10 +164,20 @@ public final class RpcConnection: @unchecked Sendable {
     request.setValue(proof, forHTTPHeaderField: "DPoP")
   }
 
+  /// Cancelling the caller fails the call with `CancellationError` and
+  /// interrupts it on the server.
   public func call(_ tag: String, payload: JSON) async throws -> JSON {
-    try await withCheckedThrowingContinuation { continuation in
-      let id = register(.call(continuation))
-      send(request(id: id, tag: tag, payload: payload))
+    let id = nextRequestId()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        // Cancelled before registering: `onCancel` already ran and found no route.
+        guard !Task.isCancelled else { return continuation.resume(throwing: CancellationError()) }
+        if register(id, .call(continuation)) { send(request(id: id, tag: tag, payload: payload)) }
+      }
+    } onCancel: {
+      guard let route = state.withLock({ $0.routes.removeValue(forKey: id) }) else { return }
+      Self.finish(route, error: CancellationError())
+      interrupt(id)
     }
   }
 
@@ -163,17 +185,27 @@ public final class RpcConnection: @unchecked Sendable {
     ["_tag": "Request", "id": .string(id), "tag": .string(tag), "payload": payload, "headers": []]
   }
 
-  private func register(_ route: Route) -> String {
-    lock.withLock {
-      let id = String(nextId)
-      nextId += 1
-      if let reason = closedReason {
-        DispatchQueue.global().async { Self.finish(route, error: RpcError.closed(reason)) }
-      } else {
-        routes[id] = route
-      }
-      return id
+  private func interrupt(_ id: String) {
+    send(["_tag": "Interrupt", "requestId": .string(id), "interruptors": []])
+  }
+
+  private func nextRequestId() -> String {
+    state.withLock { state in
+      defer { state.nextId += 1 }
+      return String(state.nextId)
     }
+  }
+
+  /// False when the connection already closed, after finishing `route` with that.
+  private func register(_ id: String, _ route: Route) -> Bool {
+    let closed = state.withLock { state -> String? in
+      if let reason = state.closedReason { return reason }
+      state.routes[id] = route
+      return nil
+    }
+    guard let closed else { return true }
+    Self.finish(route, error: RpcError.closed(closed))
+    return false
   }
 
   private func send(_ message: JSON) {
@@ -189,7 +221,7 @@ public final class RpcConnection: @unchecked Sendable {
       case .failure(let error):
         self.fail(reason: error.localizedDescription)
       case .success(let message):
-        self.lock.withLock { self.lastFrame = .now }
+        self.state.withLock { $0.lastFrame = .now }
         let data: Data
         switch message {
         case .string(let text): data = Data(text.utf8)
@@ -210,14 +242,10 @@ public final class RpcConnection: @unchecked Sendable {
       frame["requestId"]?.string ?? frame["requestId"]?.number.map { JSON.format($0) }
     switch tag {
     case "Chunk":
-      guard let requestId else { return }
-      let route = lock.withLock { routes[requestId] }
-      if case .stream(let continuation) = route {
-        continuation.yield(frame["values"]?.array ?? [])
-      }
-      send(["_tag": "Ack", "requestId": .string(requestId)])
+      guard let requestId, case .stream(let continuation) = state.withLock({ $0.routes[requestId] }) else { return }
+      continuation.yield(frame["values"]?.array ?? [])
     case "Exit":
-      guard let requestId, let route = lock.withLock({ routes.removeValue(forKey: requestId) })
+      guard let requestId, let route = state.withLock({ $0.routes.removeValue(forKey: requestId) })
       else { return }
       let exit = frame["exit"] ?? .null
       if exit["_tag"]?.string == "Success" {
@@ -233,10 +261,10 @@ public final class RpcConnection: @unchecked Sendable {
   }
 
   private func fail(reason: String) {
-    let pending = lock.withLock { () -> [Route] in
-      if closedReason == nil { closedReason = reason }
-      defer { routes.removeAll() }
-      return Array(routes.values)
+    let pending = state.withLock { state -> [Route] in
+      if state.closedReason == nil { state.closedReason = reason }
+      defer { state.routes.removeAll() }
+      return Array(state.routes.values)
     }
     for route in pending { Self.finish(route, error: RpcError.closed(reason)) }
   }
@@ -247,6 +275,40 @@ public final class RpcConnection: @unchecked Sendable {
       continuation.finish(throwing: error)
     case .call(let continuation):
       if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: value) }
+    }
+  }
+}
+
+/// A streamed RPC's chunks. Each `next()` acks the chunk handed out before
+/// it, so the server's backpressure follows the consumer, not the socket.
+public struct RpcStream: AsyncSequence, Sendable {
+  public typealias Element = [JSON]
+  public typealias Failure = Error
+
+  fileprivate let base: AsyncThrowingStream<[JSON], Error>
+  fileprivate let ack: @Sendable () -> Void
+
+  public func makeAsyncIterator() -> Iterator { Iterator(base: base.makeAsyncIterator(), ack: ack) }
+
+  public struct Iterator: AsyncIteratorProtocol {
+    fileprivate var base: AsyncThrowingStream<[JSON], Error>.Iterator
+    fileprivate let ack: @Sendable () -> Void
+    private var owesAck = false
+
+    fileprivate init(base: AsyncThrowingStream<[JSON], Error>.Iterator, ack: @escaping @Sendable () -> Void) {
+      self.base = base
+      self.ack = ack
+    }
+
+    public mutating func next() async throws -> [JSON]? {
+      try await next(isolation: nil)
+    }
+
+    public mutating func next(isolation actor: isolated (any Actor)?) async throws(Error) -> [JSON]? {
+      if owesAck { ack() }
+      let values = try await base.next(isolation: actor)
+      owesAck = values != nil
+      return values
     }
   }
 }
