@@ -8,6 +8,17 @@ public enum ThreadAction: Sendable {
   case rename(String)
   case regenerateTitle
 
+  /// The action `thread.undo` runs afterwards (showThreadUndoNotice.ts), if any.
+  public var undo: ThreadAction? {
+    switch self {
+    case .settle: .unsettle
+    case .snooze: .unsnooze
+    case .unpin: .pin
+    case .archive: .unarchive
+    default: nil
+    }
+  }
+
   public func command(threadId: String) -> [String: JSON] {
     var command: [String: JSON] = ["threadId": .string(threadId)]
     switch self {

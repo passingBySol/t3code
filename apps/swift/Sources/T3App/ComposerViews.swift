@@ -14,6 +14,8 @@ struct ComposerView: View {
   var assist = ComposerAssist()
   let onSend: (String, [ImageDraft]) -> Void
   var onQueue: ((String) -> Void)? = nil
+  /// A draft's `composer.sendBackground`: start the thread, stay on a new draft.
+  var onSendBackground: ((String, [ImageDraft]) -> Void)? = nil
   let onStop: () -> Void
   let onModelSelection: (JSON) -> Void
   let onRuntimeMode: (String) -> Void
@@ -23,7 +25,6 @@ struct ComposerView: View {
   @State private var rejected: String?
   @State private var suggestions: [ComposerSuggestion] = []
   @State private var pasteMonitor: Any?
-  @Environment(\.keybindings) private var bindings
   @Environment(\.colorScheme) private var colorScheme
   @FocusState private var focused: Bool
   @State private var selected = 0
@@ -121,18 +122,8 @@ struct ComposerView: View {
     .padding(.top, Zoom.px(4))
     .padding(.bottom, Zoom.px(12))
     .frame(maxWidth: .infinity)
-    .background {
-      if running, let onQueue {
-        Button("") {
-          guard hasText else { return }
-          let text = draft
-          draft = ""
-          onQueue(text)
-        }
-        .keyboardShortcut(.return, modifiers: [.command, .option])
-        .hidden()
-      }
-    }
+    .shortcutAnchor("composer")
+    .shortcutHandlers(handlers)
     .task(id: draft) { await updateSuggestions() }
     .onAppear {
       pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -150,14 +141,6 @@ struct ComposerView: View {
     .onAppear(perform: takeInbox)
     .onReceive(NotificationCenter.default.publisher(for: .composerInbox)) { _ in takeInbox() }
     .task { if let connection { await stash.run(connection) } }
-    .background {
-      Button("", action: stashDraft)
-        .shortcut("composer.stash", bindings, fallback: KeyboardShortcut("s", modifiers: .command)).hidden()
-    }
-    .background {
-      Button("") { showingHistory = true }
-        .shortcut("composer.searchPromptHistory", bindings, fallback: KeyboardShortcut("r", modifiers: .control)).hidden()
-    }
     .popover(isPresented: $showingHistory) {
       VStack(alignment: .leading, spacing: Zoom.px(6)) {
         TextField("Search past prompts", text: $historyQuery).textFieldStyle(.roundedBorder)
@@ -197,11 +180,6 @@ struct ComposerView: View {
       .lineLimit(3...10)
       .focused($focused)
       .onSubmit(send)
-      .onKeyPress(keys: ["s"]) { press in
-        guard press.modifiers == .command else { return .ignored }
-        stashDraft()
-        return .handled
-      }
       .onKeyPress(.tab) {
         if let suggestion = suggestions[safe: selected] {
           accept(suggestion)
@@ -283,7 +261,12 @@ struct ComposerView: View {
       .buttonStyle(ComposerCircleStyle(fill: Theme.primary))
       .keyboardShortcut(.return, modifiers: .command)
       .disabled(!canSend)
-      .help(running ? (onQueue == nil ? "Steer" : "Steer (⌥⌘↩ queues instead)") : "Send (⌘↩)")
+      .help(
+        running
+          ? (onQueue == nil
+            ? "Steer"
+            : "Steer (\(Shortcuts.shared.label("composer.sendAlternate", when: ["composerFocus", "turnRunning"]) ?? "") queues instead)")
+          : "Send (⌘↩)")
     }
   }
 
@@ -401,6 +384,47 @@ struct ComposerView: View {
     rejected = nil
     onSend(text, attached)
   }
+
+  /// ChatView.tsx and composer-logic.ts commands. The pickers open by clicking
+  /// their pills, as the web clicks its `data-composer-shortcut` buttons.
+  private var handlers: [String: () -> Bool] {
+    let click = Shortcuts.shared.click
+    return [
+      "composer.stash": {
+        stashDraft()
+        return true
+      },
+      "composer.searchPromptHistory": {
+        showingHistory = true
+        return true
+      },
+      "modelPicker.toggle": { click("composer.model") },
+      "composer.effort": { click("composer.effort") },
+      "composer.mode": { click("composer.mode") },
+      // The send setting is steer while running, so the alternate queues.
+      "composer.sendAlternate": {
+        guard running, hasText, let onQueue else { return false }
+        let text = draft
+        draft = ""
+        onQueue(text)
+        return true
+      },
+      "composer.sendAndNewThread": {
+        guard canSend else { return false }
+        send()
+        Shortcuts.shared.run("chat.newLocal")
+        return true
+      },
+      "composer.sendBackground": {
+        guard canSend, let onSendBackground else { return false }
+        let (text, attached) = (draft, images)
+        draft = ""
+        images = []
+        onSendBackground(text, attached)
+        return true
+      },
+    ]
+  }
 }
 
 /// The footer pills. Equatable on the values only, so typing in the prompt
@@ -451,6 +475,7 @@ private struct ComposerControls: View, @MainActor Equatable {
         PillLabel(title: settings.label(in: providers)) { ProviderMarkView(driver: provider?.driver ?? "") }
       }
       .composerPill()
+      .shortcutAnchor("composer.model")
       .help("Model")
       if !descriptors.isEmpty {
         separator
@@ -477,6 +502,7 @@ private struct ComposerControls: View, @MainActor Equatable {
           PillLabel(title: traitsLabel(descriptors)) { Image(systemName: "brain") }
         }
         .composerPill()
+        .shortcutAnchor("composer.effort")
         .help("Model options")
       }
       separator
@@ -492,6 +518,7 @@ private struct ComposerControls: View, @MainActor Equatable {
         PillLabel(title: access.label) { Image(systemName: access.icon) }
       }
       .composerPill()
+      .shortcutAnchor("composer.mode")
       .help(access.detail)
       separator
       Button { onInteractionMode(plan ? "default" : "plan") } label: {
@@ -866,6 +893,22 @@ struct QueueView: View {
     .padding(.horizontal, Zoom.px(12))
     .padding(.vertical, Zoom.px(8))
     .composerDrawer()
+    .shortcutHandlers([
+      "thread.steerQueuedMessage": {
+        guard queue.canPromoteToSteer, let first = queue.queued.first else { return false }
+        Task { await thread.promoteQueued(first.runId) }
+        return true
+      },
+      // Only from the start of the prompt, so ⌥↑ still moves the caret otherwise.
+      "thread.editQueuedMessage": {
+        guard editing == nil, let last = queue.queued.last,
+          (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectedRange().location == 0
+        else { return false }
+        editText = last.text
+        editing = last.runId
+        return true
+      },
+    ])
   }
 }
 

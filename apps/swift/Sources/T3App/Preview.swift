@@ -131,7 +131,24 @@ final class PreviewModel {
     }
   }
 
+  /// Closed tabs for `view.reopenClosed` (closedViewStore.ts), incognito ones excepted.
+  @ObservationIgnored private var closed: [(url: String, profileId: String?, runtime: String?)] = []
+
+  func reopenClosed() -> Bool {
+    guard let tab = closed.popLast() else { return false }
+    Task { await open(tab.url, profileId: tab.profileId, runtime: tab.runtime) }
+    return true
+  }
+
   func close(_ tabId: String) async {
+    if let tab = tabs.first(where: { $0["tabId"]?.string == tabId }), tab["profileId"]?.string != "incognito",
+      let url = tab["navStatus"]?["url"]?.string
+    {
+      let profileId = tab["profileId"]?.string
+      closed = closed.suffix(19) + [
+        (url, profileId == "default" ? nil : profileId, tab["runtime"]?.string == "server" ? "server" : nil)
+      ]
+    }
     browsers[tabId]?.stopRecording()
     browsers[tabId] = nil
     await call("preview.close", Preview.close(threadId: threadId, tabId: tabId))
@@ -597,10 +614,30 @@ struct PreviewViewMenu: View {
     .menuStyle(.borderlessButton).fixedSize().help("View options")
   }
 
-  private func step(_ direction: Int) {
+  private func step(_ direction: Int) { setZoom(Self.zoom(zoom, step: direction)) }
+
+  static func zoom(_ zoom: Double, step direction: Int) -> Double {
     let index = Preview.zoomLevels.firstIndex { $0 >= zoom - 0.001 } ?? 7
-    let next = Preview.zoomLevels[max(0, min(Preview.zoomLevels.count - 1, index + direction))]
-    setZoom(next)
+    return Preview.zoomLevels[max(0, min(Preview.zoomLevels.count - 1, index + direction))]
+  }
+
+  /// `preview.*` commands while the page has focus (`when: previewFocus`).
+  static func handlers(zoom: Double, setZoom: @escaping (Double) -> Void, reload: @escaping () -> Void, focusURL: @escaping () -> Void)
+    -> [String: () -> Bool]
+  {
+    func run(_ action: @escaping () -> Void) -> () -> Bool {
+      {
+        action()
+        return true
+      }
+    }
+    return [
+      "preview.refresh": run(reload),
+      "preview.focusUrl": run(focusURL),
+      "preview.zoomIn": run { setZoom(Self.zoom(zoom, step: 1)) },
+      "preview.zoomOut": run { setZoom(Self.zoom(zoom, step: -1)) },
+      "preview.resetZoom": run { setZoom(1) },
+    ]
   }
 
   private func pick(_ id: String) {
@@ -614,6 +651,7 @@ private struct LocalTabView: View {
   let tab: JSON
   let browser: LocalBrowser
   @State private var address = ""
+  @FocusState private var addressFocused: Bool
 
   private var tabId: String { tab["tabId"]?.string ?? "" }
 
@@ -627,6 +665,7 @@ private struct LocalTabView: View {
         }
         TextField("URL", text: $address)
           .textFieldStyle(.roundedBorder)
+          .focused($addressFocused)
           .onSubmit { browser.navigate(address) }
         Button { pick() } label: { Image(systemName: "cursorarrow.rays") }
           .help(browser.picking ? "Picking: click an element, Esc cancels" : "Pick an element for the composer")
@@ -665,6 +704,10 @@ private struct LocalTabView: View {
       }
     }
     .onChange(of: browser.url) { address = browser.url }
+    .shortcutHandlers(
+      PreviewViewMenu.handlers(
+        zoom: browser.zoom, setZoom: { browser.zoom = $0 }, reload: { browser.webView.reload() },
+        focusURL: { addressFocused = true }))
   }
 
   private func pick() {
@@ -717,8 +760,10 @@ struct PreviewHost: ViewModifier {
         }
         .frame(width: 360)
         .clipped()
+        .shortcutAnchor("preview")
       }
     }
+    .shortcutHandlers(handlers)
     .task(id: connection.map(ObjectIdentifier.init)) {
       guard let connection else { return }
       let model = PreviewModel(connection: connection, threadId: threadId)
@@ -749,6 +794,40 @@ struct PreviewHost: ViewModifier {
       frame.origin.x = max(screen.minX, min(frame.minX, screen.maxX - frame.width))
       window.setFrame(frame, display: true)
     }
+  }
+}
+
+extension PreviewHost {
+  /// The browser panel is this client's right panel: its tabs are the surfaces.
+  private var handlers: [String: () -> Bool] {
+    let toggle = {
+      shown.toggle()
+      return true
+    }
+    return [
+      "preview.toggle": toggle,
+      "rightPanel.toggle": toggle,
+      "rightPanel.new": {
+        guard shown, let model else { return false }
+        Task { await model.open("", profileId: BrowserProfiles.defaultId == "default" ? nil : BrowserProfiles.defaultId) }
+        return true
+      },
+      // Closes the active tab; with none left, the panel.
+      "rightPanel.close": {
+        guard shown else { return false }
+        if let model, let tabId = model.selected, model.current != nil {
+          Task { await model.close(tabId) }
+        } else {
+          shown = false
+        }
+        return true
+      },
+      "view.reopenClosed": {
+        guard let model, model.reopenClosed() else { return false }
+        shown = true
+        return true
+      },
+    ]
   }
 }
 

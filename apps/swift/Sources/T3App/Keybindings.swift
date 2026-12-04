@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import T3Core
 
-/// The server's resolved keybindings (`config.keybindings`), applied to the
-/// app's menu commands. `mod` is ⌘ on macOS, as in the web client.
+/// A rule from the server's resolved keybindings (`config.keybindings`), as
+/// Settings → Keybindings lists it. `Shortcuts` resolves presses with `rule`.
 struct Keybinding: Identifiable, Equatable {
   let command: String
   let key: String
@@ -13,7 +13,7 @@ struct Keybinding: Identifiable, Equatable {
   let shift: Bool
   /// The rule's `when` clause, rebuilt from the parsed form the server returns.
   let when: String?
-  var conditional: Bool { when != nil }
+  let rule: KeybindingRule?
   var id: String { command + value }
 
   init?(_ rule: JSON) {
@@ -26,6 +26,7 @@ struct Keybinding: Identifiable, Equatable {
     option = shortcut["altKey"]?.bool == true
     shift = shortcut["shiftKey"]?.bool == true
     when = rule["whenAst"].flatMap(Self.when)
+    self.rule = KeybindingRule(resolved: rule)
   }
 
   /// `whenAst` back to its source form: identifiers, `!`, `&&`, `||`.
@@ -57,40 +58,7 @@ struct Keybinding: Identifiable, Equatable {
     (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "") + (command_ ? "⌘" : "") + key.uppercased()
   }
 
-  var shortcut: KeyboardShortcut? {
-    let equivalent: KeyEquivalent
-    switch key {
-    case "enter": equivalent = .return
-    case "escape": equivalent = .escape
-    case "tab": equivalent = .tab
-    case "arrowup": equivalent = .upArrow
-    case "arrowdown": equivalent = .downArrow
-    case "arrowleft": equivalent = .leftArrow
-    case "arrowright": equivalent = .rightArrow
-    default:
-      guard key.count == 1, let character = key.first else { return nil }
-      equivalent = KeyEquivalent(character)
-    }
-    var modifiers: EventModifiers = []
-    if command_ { modifiers.insert(.command) }
-    if control { modifiers.insert(.control) }
-    if option { modifiers.insert(.option) }
-    if shift { modifiers.insert(.shift) }
-    return KeyboardShortcut(equivalent, modifiers: modifiers)
-  }
-
   static func from(_ config: JSON) -> [Keybinding] { (config["keybindings"]?.array ?? []).compactMap(Keybinding.init) }
-}
-
-extension View {
-  /// The user's binding for `command`, else `fallback`.
-  func shortcut(_ command: String, _ bindings: [Keybinding], fallback: KeyboardShortcut?) -> some View {
-    // Conditions name web focus contexts (terminal, preview) with no equivalent
-    // here, so a conditional binding applies everywhere.
-    keyboardShortcut(
-      (bindings.first { $0.command == command && !$0.conditional } ?? bindings.first { $0.command == command })?.shortcut
-        ?? fallback)
-  }
 }
 
 /// Settings → Keybindings: every binding, re-recordable and removable.
@@ -172,12 +140,13 @@ private struct KeyRecorder: NSViewRepresentable {
 
   func makeCoordinator() -> Coordinator { Coordinator() }
 
-  final class Coordinator {
+  @MainActor final class Coordinator {
     private var monitor: Any?
 
     func update(active: Bool, captured: @escaping (String?) -> Void) {
       if let monitor { NSEvent.removeMonitor(monitor) }
       monitor = nil
+      Shortcuts.shared.recording = active
       guard active else { return }
       monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
         if event.keyCode == 53 {

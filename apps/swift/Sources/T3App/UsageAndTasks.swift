@@ -20,6 +20,7 @@ struct UsageSettingsView: View {
     VStack(alignment: .leading, spacing: 32) {
       SettingsSection("Spend") {
         Picker("Range", selection: $days) {
+          Text("1 day").tag(1)
           Text("7 days").tag(7)
           Text("30 days").tag(30)
           Text("90 days").tag(90)
@@ -66,6 +67,16 @@ struct UsageSettingsView: View {
       }
     }
     .task(id: days) { await load() }
+    .shortcutAnchor("usage")
+    // usage.cost / tokens / limits switch the web's chart metric; this page shows cost and tokens together.
+    .shortcutHandlers(
+      [("usage.period.day", 1), ("usage.period.week", 7), ("usage.period.month", 30), ("usage.period.quarter", 90)]
+        .reduce(into: [:]) { handlers, period in
+          handlers[period.0] = {
+            days = period.1
+            return true
+          }
+        })
   }
 
   private func load() async {

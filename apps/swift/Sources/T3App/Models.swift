@@ -208,7 +208,11 @@ final class AppModel {
   var config: JSON = .null {
     didSet { keybindings = Keybinding.from(config) }
   }
-  var keybindings: [Keybinding] = []
+  var keybindings: [Keybinding] = [] {
+    // The web merges again too, so a server without a newer default still gets it.
+    didSet { rules = Keybindings.merge(keybindings.compactMap(\.rule)) }
+  }
+  var rules = Keybindings.defaults
   var serverSettings: JSON = .null {
     didSet { ThemeStore.shared.adoptDefault(settings: serverSettings, environment: key) }
   }
@@ -667,6 +671,17 @@ final class AppModel {
     }
   }
 
+  /// The reverse of the last settle, snooze, unpin or archive (showThreadUndoNotice.ts).
+  @ObservationIgnored private var lastUndo: (action: ThreadAction, threadId: String, at: Date)?
+
+  /// `thread.undo`: false when nothing was done in the last five seconds.
+  func undoLastAction() -> Bool {
+    guard let undo = lastUndo, Date().timeIntervalSince(undo.at) < 5 else { return false }
+    lastUndo = nil
+    Task { await perform(undo.action, threadId: undo.threadId) }
+    return true
+  }
+
   func perform(_ action: ThreadAction, threadId: String) async {
     guard let connection else { return }
     var command = action.command(threadId: threadId)
@@ -674,6 +689,7 @@ final class AppModel {
     do {
       _ = try await connection.call("orchestration.dispatchCommand", payload: .object(command))
       actionError = nil
+      if let reverse = action.undo { lastUndo = (reverse, threadId, Date()) }
       if case .delete = action, selectedThreadId == threadId { open(threadId: nil) }
       if case .archive = action, selectedThreadId == threadId { open(threadId: nil) }
       switch action {
@@ -1424,6 +1440,23 @@ final class AppState {
     guard !rows.isEmpty else { return }
     let current = selectionTag.flatMap { tag in rows.firstIndex { $0.id == tag } } ?? (offset > 0 ? -1 : 0)
     open(rows[(current + offset + rows.count) % rows.count])
+  }
+
+  /// Opened threads, for `navigation.back` / `forward` (the web's router history).
+  @ObservationIgnored private var history: [String] = []
+  @ObservationIgnored private var historyIndex = -1
+
+  func recordVisit() {
+    guard let tag = selectionTag, history[safe: historyIndex] != tag else { return }
+    history = Array(history.prefix(historyIndex + 1).suffix(99)) + [tag]
+    historyIndex = history.count - 1
+  }
+
+  func navigate(_ step: Int) -> Bool {
+    guard let tag = history[safe: historyIndex + step] else { return false }
+    historyIndex += step
+    select(tag: tag)
+    return true
   }
 
   func pair(_ text: String, remember: Bool = true) async {

@@ -329,7 +329,6 @@ struct TerminalPanel: View {
   let close: () -> Void
   @AppStorage("terminalHeight") private var height: Double = 280
   @State private var dragStart: Double?
-  @Environment(\.keybindings) private var bindings
 
   var body: some View {
     VStack(spacing: 0) {
@@ -352,6 +351,7 @@ struct TerminalPanel: View {
     }
     .frame(height: height)
     .background(TerminalTheme.background)
+    .shortcutAnchor("terminal")
     .onAppear { model.start() }
     .onDisappear { model.stop() }
   }
@@ -392,7 +392,7 @@ struct TerminalPanel: View {
           if index > 0 { Divider() }
           if let session = model.sessions[id] {
             VStack(spacing: 0) {
-              EmulatorView(session: session, model: model, bindings: bindings, focused: id == model.active)
+              EmulatorView(session: session, model: model, focused: id == model.active)
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
               if let error = session.error {
                 Text(error).font(Theme.Text.xxs).foregroundStyle(Theme.error).lineLimit(2).padding(.horizontal, 6)
@@ -408,7 +408,7 @@ struct TerminalPanel: View {
   }
 
   private func shortcut(_ command: String, _ fallback: String) -> String {
-    bindings.first { $0.command == command }?.label ?? fallback
+    Shortcuts.shared.label(command, when: ["terminalFocus"]) ?? fallback
   }
 }
 
@@ -481,15 +481,8 @@ private extension NSColor {
 }
 
 /// SwiftTerm plus the web terminal's key handling (apps/web/src/keybindings.ts).
+/// Drawer commands (split, new, close) reach `Shortcuts` before this view.
 final class T3TerminalView: SwiftTerm.TerminalView {
-  /// Drawer commands while this pane has focus (`when: terminalFocus`).
-  var command: ((String) -> Bool)?
-  var bindings: [Keybinding] = []
-
-  static let fallbacks: [(command: String, key: String, shift: Bool)] = [
-    ("terminal.split", "d", false), ("terminal.splitVertical", "d", true), ("terminal.new", "n", false),
-    ("terminal.close", "w", false),
-  ]
 
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
@@ -499,8 +492,6 @@ final class T3TerminalView: SwiftTerm.TerminalView {
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
     let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-    let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-    if let name = drawerCommand(key: key, flags: flags), command?(name) == true { return true }
     switch (flags, event.keyCode) {
     case ([.command], 40): send(txt: "\u{0c}")  // ⌘K clears like Ctrl+L
     case ([.command], 123): send(txt: "\u{01}")  // ⌘← line start
@@ -516,26 +507,12 @@ final class T3TerminalView: SwiftTerm.TerminalView {
     }
     return true
   }
-
-  private func drawerCommand(key: String, flags: NSEvent.ModifierFlags) -> String? {
-    let terminalBindings = bindings.filter { $0.command.hasPrefix("terminal.") && $0.command != "terminal.toggle" }
-    if !terminalBindings.isEmpty {
-      return terminalBindings.first { binding in
-        binding.key.lowercased() == key && binding.command_ == flags.contains(.command)
-          && binding.shift == flags.contains(.shift) && binding.option == flags.contains(.option)
-          && binding.control == flags.contains(.control)
-      }?.command
-    }
-    guard flags.subtracting(.shift) == [.command] else { return nil }
-    return Self.fallbacks.first { $0.key == key && $0.shift == flags.contains(.shift) }?.command
-  }
 }
 
 /// One pane: keystrokes go to `terminal.write`, size to `terminal.resize`.
 struct EmulatorView: NSViewRepresentable {
   let session: TerminalSession
   let model: TerminalModel
-  let bindings: [Keybinding]
   let focused: Bool
 
   func makeNSView(context: Context) -> T3TerminalView {
@@ -553,18 +530,6 @@ struct EmulatorView: NSViewRepresentable {
   }
 
   func updateNSView(_ view: T3TerminalView, context: Context) {
-    view.bindings = bindings
-    let model = model
-    view.command = { name in
-      switch name {
-      case "terminal.split": model.split(stacked: false)
-      case "terminal.splitVertical": model.split(stacked: true)
-      case "terminal.new": model.newTerminal()
-      case "terminal.close": if let id = model.active { model.close(id) }
-      default: return false
-      }
-      return true
-    }
     if focused, view.window != nil, view.window?.firstResponder !== view {
       DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
     }

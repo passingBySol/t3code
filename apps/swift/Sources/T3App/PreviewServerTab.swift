@@ -111,6 +111,7 @@ struct ServerTabView: View {
   @State private var stream = ServerTabStream()
   @State private var address = ""
   @State private var promptText = ""
+  @FocusState private var addressFocused: Bool
 
   private var tabId: String { tab["tabId"]?.string ?? "" }
 
@@ -125,6 +126,7 @@ struct ServerTabView: View {
         TextField("URL", text: $address)
           .textFieldStyle(.roundedBorder)
           .disabled(!stream.controlling)
+          .focused($addressFocused)
           .onSubmit { if let url = Preview.normalize(address) { stream.send(["type": "navigate", "url": .string(url)]) } }
         controlButton
         PreviewViewMenu(
@@ -152,6 +154,11 @@ struct ServerTabView: View {
     .onChange(of: tab["navStatus"]?["url"]?.string) { _, url in address = url ?? "" }
     .onChange(of: stream.popup) { _, popup in if let popup { model.selected = popup } }
     .task { await stream.run(connection: model.connection, threadId: model.threadId, tabId: tabId) }
+    .shortcutHandlers(
+      PreviewViewMenu.handlers(
+        zoom: tab["zoomFactor"]?.number ?? 1,
+        setZoom: { zoom in adjust(Preview.adjust(threadId: model.threadId, tabId: tabId, zoomFactor: zoom)) },
+        reload: { stream.send(["type": "reload"]) }, focusURL: { addressFocused = true }))
   }
 
   private var controlButton: some View {

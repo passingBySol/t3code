@@ -15,7 +15,6 @@ struct ThreadView: View {
   @State private var showingPreview = false
   var assist = ComposerAssist()
   @AppStorage("threadDetailsShown") private var showingDetails = true
-  @Environment(\.keybindings) private var bindings
   @State private var finding = false
   @State private var findQuery = ""
   @State private var found = ThreadModel.FindResult()
@@ -169,10 +168,7 @@ struct ThreadView: View {
     .toolbarBackground(Theme.background, for: .windowToolbar)
     .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .modifier(PreviewHost(threadId: model.threadId, shown: $showingPreview))
-    .background {
-      Button("") { finding = true }
-        .shortcut("chat.find", bindings, fallback: KeyboardShortcut("f", modifiers: .command)).hidden()
-    }
+    .shortcutHandlers(handlers)
     .toolbar {
       ToolbarItem(placement: .navigation) {
         HStack(spacing: Zoom.px(10)) {
@@ -195,11 +191,9 @@ struct ThreadView: View {
           PanelToggle(icon: "rectangle.bottomthird.inset.filled", on: shell != nil) {
             shell = shell == nil ? terminal() : nil
           }
-          .shortcut("terminal.toggle", bindings, fallback: KeyboardShortcut("j", modifiers: .command))
-          .help("Toggle terminal drawer (⌘J)")
+          .help("Toggle terminal drawer (\(Shortcuts.shared.label("terminal.toggle") ?? ""))")
           PanelToggle(icon: "rectangle.righthalf.inset.filled", on: showingPreview) { showingPreview.toggle() }
-            .shortcut("preview.toggle", bindings, fallback: KeyboardShortcut("j", modifiers: [.command, .shift]))
-            .help("Toggle browser panel (⇧⌘J)")
+            .help("Toggle browser panel (\(Shortcuts.shared.label("preview.toggle") ?? ""))")
         }
       }
       .sharedBackgroundHidden()
@@ -229,6 +223,64 @@ struct ThreadView: View {
           ? "Turns after this checkpoint are rolled back, and the workspace files return to this point."
           : "Turns after this checkpoint are rolled back. Workspace files are left as they are.")
     }
+  }
+
+  /// ChatView.tsx `useChatShortcuts` commands.
+  private var handlers: [String: () -> Bool] {
+    // terminal.split / new open the drawer first, as on the web.
+    let drawer = { (action: (TerminalModel) -> Void) -> Bool in
+      if shell == nil { shell = terminal() }
+      guard let shell else { return false }
+      action(shell)
+      return true
+    }
+    return [
+      "chat.find": {
+        finding = true
+        return true
+      },
+      "terminal.toggle": {
+        shell = shell == nil ? terminal() : nil
+        return true
+      },
+      "terminal.split": { drawer { $0.split(stacked: false) } },
+      "terminal.splitVertical": { drawer { $0.split(stacked: true) } },
+      "terminal.new": { drawer { $0.newTerminal() } },
+      "terminal.close": {
+        guard let shell, let id = shell.active else { return false }
+        shell.close(id)
+        return true
+      },
+      "threadPanel.toggle": {
+        showingDetails.toggle()
+        return true
+      },
+      "diff.toggle": {
+        if diffTarget != nil {
+          diffTarget = nil
+        } else {
+          guard !model.checkpoints.isEmpty else { return false }
+          diffTarget = DiffTarget(checkpointId: nil, title: "All changes in this thread")
+        }
+        return true
+      },
+      // threadReference.ts: the pull request's URL, else the thread ID.
+      "thread.copyReference": {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(model.pullRequestLinks.first?.url ?? model.threadId, forType: .string)
+        return true
+      },
+      // OpenInPickerShortcut.ts: the thread's folder in the preferred editor.
+      "editor.openFavorite": {
+        let preferred = UserDefaults.standard.string(forKey: "preferredEditor") ?? ""
+        let editors = context.editors
+        guard let cwd = context.cwd,
+          let editor = editors.contains(preferred) ? preferred : editors.first(where: { $0 != "file-manager" }) ?? editors.first
+        else { return false }
+        Task { try? await model.connection.call("shell.openInEditor", payload: ["cwd": .string(cwd), "editor": .string(editor)]) }
+        return true
+      },
+    ]
   }
 
   private var findBar: some View {
@@ -395,6 +447,12 @@ struct DiffView: View {
       }
     }
     .frame(minWidth: Zoom.px(760), minHeight: Zoom.px(520))
+    .shortcutHandlers([
+      "diff.toggle": {
+        close()
+        return true
+      }
+    ])
     .task {
       do {
         files = DiffFile.parse(try await thread.diff(checkpointId: target.checkpointId))
@@ -480,6 +538,7 @@ struct DraftView: View {
             ForEach(model.draftBranches, id: \.self) { Text($0).tag($0) }
           }
           .fixedSize()
+          .shortcutAnchor("composer.branch")
         }
         Spacer()
       }
@@ -491,12 +550,30 @@ struct DraftView: View {
         settings: model.draftSettings, providers: model.providers, running: false,
         assist: model.composerAssist(projectId: projectId, cwd: nil),
         onSend: { text, images in Task { await model.launchDraft(text: text, images: images) } },
+        onSendBackground: { text, images in
+          let (settings, worktree) = (model.draftSettings, model.draftUsesWorktree)
+          Task {
+            await model.launchDraft(text: text, images: images)
+            guard model.actionError == nil else { return }
+            model.startDraft(projectId: projectId)
+            model.draftSettings = settings
+            model.draftUsesWorktree = worktree
+          }
+        },
         onStop: {},
         onModelSelection: { model.draftSettings.modelSelection = $0 },
         onRuntimeMode: { model.draftSettings.runtimeMode = $0 },
         onInteractionMode: { model.draftSettings.interactionMode = $0 })
     }
     .navigationTitle("New thread")
+    .shortcutHandlers([
+      "composer.workspace": {
+        guard !model.draftBranches.isEmpty else { return false }
+        model.draftUsesWorktree.toggle()
+        return true
+      },
+      "composer.branch": { Shortcuts.shared.click("composer.branch") },
+    ])
   }
 }
 

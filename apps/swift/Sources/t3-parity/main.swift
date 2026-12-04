@@ -384,6 +384,49 @@ if arguments.first == "new-thread-defaults", arguments.count == 2 {
   exit(0)
 }
 
+// `t3-parity keybindings <file>`: resolves `harness/check-keybindings.ts` cases.
+if arguments.first == "keybindings", arguments.count == 2 {
+  func shortcutJSON(_ shortcut: KeyShortcut) -> JSON {
+    [
+      "key": .string(shortcut.key), "metaKey": .bool(shortcut.meta), "ctrlKey": .bool(shortcut.ctrl),
+      "shiftKey": .bool(shortcut.shift), "altKey": .bool(shortcut.alt), "modKey": .bool(shortcut.mod),
+    ]
+  }
+  func whenJSON(_ node: WhenNode) -> JSON {
+    switch node {
+    case .identifier(let name): return ["type": "identifier", "name": .string(name)]
+    case .not(let inner): return ["type": "not", "node": whenJSON(inner)]
+    case .and(let left, let right): return ["type": "and", "left": whenJSON(left), "right": whenJSON(right)]
+    case .or(let left, let right): return ["type": "or", "left": whenJSON(left), "right": whenJSON(right)]
+    }
+  }
+  let defaults = Keybindings.defaults.map { rule -> JSON in
+    var fields: [String: JSON] = ["command": .string(rule.command), "shortcut": shortcutJSON(rule.shortcut)]
+    if let when = rule.when { fields["whenAst"] = whenJSON(when) }
+    return .object(fields)
+  }
+  let cases = try JSON.parse(Data(contentsOf: URL(fileURLWithPath: arguments[1]))).array ?? []
+  let results = cases.map { input -> JSON in
+    let custom = (input["custom"]?.array ?? []).map {
+      (key: $0["key"]?.string ?? "", command: $0["command"]?.string ?? "", when: $0["when"]?.string)
+    }
+    let rules = Keybindings.merge(Keybindings.compile(custom))
+    let flags = input["context"]?.object ?? [:]
+    let context: Keybindings.Context = { flags[$0]?.bool == true }
+    let event = input["event"] ?? .null
+    let press = KeyStroke(
+      key: event["key"]?.string ?? "", code: event["code"]?.string ?? "", meta: event["metaKey"]?.bool == true,
+      ctrl: event["ctrlKey"]?.bool == true, shift: event["shiftKey"]?.bool == true, alt: event["altKey"]?.bool == true)
+    let effective = Keybindings.shortcut(for: input["labelled"]?.string ?? "", in: rules, context: context)
+    return [
+      "command": Keybindings.resolve(press, in: rules, context: context).map(JSON.string) ?? .null,
+      "effective": effective.map(shortcutJSON) ?? .null, "rules": .number(Double(rules.count)),
+    ]
+  }
+  print(JSON.object(["defaults": .array(defaults), "cases": .array(results)]).serialized())
+  exit(0)
+}
+
 // `t3-parity commands` prints every sidebar action command, for schema checks.
 if arguments.first == "commands" {
   let actions: [ThreadAction] = [

@@ -15,6 +15,7 @@ struct T3App: App {
     let state = AppState()
     _state = State(initialValue: state)
     DesktopShell.shared.attach(state)
+    Shortcuts.shared.install(state)
     // A SwiftPM executable starts as a background process without a Dock icon.
     NSApplication.shared.setActivationPolicy(.regular)
     NSApplication.shared.activate()
@@ -42,13 +43,27 @@ struct T3App: App {
           .keyboardShortcut(",", modifiers: .command)
         T3ConnectMenuItem()
       }
+      // Each item shows the user's binding and runs the handler a key press would (`Shortcuts`).
       CommandGroup(replacing: .newItem) {
-        let model = state.current
-        Button("New Thread") {
-          if let project = model?.sections.first?.id { model?.startDraft(projectId: project) }
-        }
-        .shortcut("chat.new", (model?.keybindings ?? []), fallback: KeyboardShortcut("n", modifiers: .command))
+        item("New Thread", "chat.new")
+        item("New Thread in Current Project", "chat.newLocal")
         Button("Add Server…") { NotificationCenter.default.post(name: .addServer, object: nil) }
+      }
+      CommandGroup(replacing: .sidebar) {
+        item("Toggle Sidebar", "sidebar.toggle")
+        item("Toggle Thread Details", "threadPanel.toggle")
+        item("Toggle Terminal", "terminal.toggle")
+        item("Toggle Browser", "preview.toggle")
+        item("Show Changes", "diff.toggle")
+        Divider()
+        item("Back", "navigation.back")
+        item("Forward", "navigation.forward")
+        item("Command Palette…", "commandPalette.toggle")
+        item("Find in Thread", "chat.find")
+        item("Usage", "usage.open")
+        item("Cycle Appearance", "appearance.cycle")
+        item("Themes…", "theme.select")
+        Divider()
       }
       CommandGroup(before: .toolbar) {
         Button("Actual Size") { Zoom.shared.reset() }.keyboardShortcut("0", modifiers: .command)
@@ -57,34 +72,25 @@ struct T3App: App {
         Divider()
       }
       CommandMenu("Thread") {
-        let model = state.current
-        Button("Previous Thread") { state.openRelative(-1) }
-          .shortcut("thread.previous", (model?.keybindings ?? []), fallback: KeyboardShortcut("[", modifiers: [.command, .shift]))
-        Button("Next Thread") { state.openRelative(1) }
-          .shortcut("thread.next", (model?.keybindings ?? []), fallback: KeyboardShortcut("]", modifiers: [.command, .shift]))
+        item("Previous Thread", "thread.previous")
+        item("Next Thread", "thread.next")
         Divider()
-        Button("Stop") { Task { await model?.thread?.interrupt() } }
-          .shortcut("thread.stop", (model?.keybindings ?? []), fallback: KeyboardShortcut(".", modifiers: .command))
-          .disabled(model?.thread?.running != true)
-        Button("Settle") {
-          if let model, let id = model.selectedThreadId { Task { await model.perform(.settle, threadId: id) } }
-        }
-        .shortcut("thread.settle", (model?.keybindings ?? []), fallback: nil)
-        Button("Pin") {
-          if let model, let id = model.selectedThreadId { Task { await model.perform(.pin, threadId: id) } }
-        }
-        .shortcut("thread.pin", (model?.keybindings ?? []), fallback: nil)
+        item("Stop", "thread.stop").disabled(state.current?.thread?.running != true)
+        item("Settle or Unsettle", "thread.settle")
+        item("Pin or Unpin", "thread.pin")
+        item("Copy Reference", "thread.copyReference")
+        item("Open in Editor", "editor.openFavorite")
         Divider()
         ForEach(1...9, id: \.self) { index in
-          Button("Jump to Thread \(index)") {
-            let rows = state.orderedThreads
-            if index <= rows.count { state.open(rows[index - 1]) }
-          }
-          .shortcut("thread.jump.\(index)", (model?.keybindings ?? []), fallback: nil)
+          item("Jump to Thread \(index)", "thread.jump.\(index)")
         }
       }
     }
     T3ConnectWindow(state: state)
+  }
+
+  private func item(_ title: String, _ command: String) -> some View {
+    Button(title) { Shortcuts.shared.menu(command) }.menuShortcut(command)
   }
 }
 
@@ -98,6 +104,81 @@ struct RootView: View {
   /// The environment Settings edits; the window's selection stays put.
   @State private var settingsEnvironment: String?
   @State private var settingsProject: String?
+  @State private var paletteQuery = ""
+  @State private var columns = NavigationSplitViewVisibility.all
+
+  /// Window-wide commands (AppSidebarLayout.tsx, _chat.tsx, Sidebar.tsx, CommandPalette.tsx).
+  private func handlers(_ model: AppModel) -> [String: () -> Bool] {
+    let row = { (shelf: (ProjectSection) -> [ThreadRow]) in
+      let selected = state.selectionTag
+      return state.sidebar.contains { shelf($0).contains { $0.id == selected } }
+    }
+    let newThread = {
+      guard let project = model.thread?.projectId ?? model.draftProjectId ?? model.sections.first?.id else { return false }
+      model.startDraft(projectId: project)
+      return true
+    }
+    let palette = { (query: String) in
+      paletteQuery = query
+      showingPalette = true
+      return true
+    }
+    let settings = { (page: SettingsPage) in
+      NotificationCenter.default.post(name: .showSettings, object: page)
+      return true
+    }
+    let thread = { (action: ThreadAction) -> Bool in
+      guard let id = model.selectedThreadId else { return false }
+      Task { await model.perform(action, threadId: id) }
+      return true
+    }
+    var handlers: [String: () -> Bool] = [
+      "sidebar.toggle": {
+        columns = columns == .detailOnly ? .all : .detailOnly
+        return true
+      },
+      "navigation.back": { state.navigate(-1) },
+      "navigation.forward": { state.navigate(1) },
+      "commandPalette.toggle": { palette("") },
+      // With several projects the web asks which one, through the palette.
+      "chat.new": { model.sections.count > 1 ? palette("New thread in ") : newThread() },
+      "chat.newLocal": newThread,
+      "thread.previous": {
+        state.openRelative(-1)
+        return true
+      },
+      "thread.next": {
+        state.openRelative(1)
+        return true
+      },
+      "thread.stop": {
+        guard let thread = model.thread, thread.running else { return false }
+        Task { await thread.interrupt() }
+        return true
+      },
+      "thread.settle": { thread(row(\.settled) ? .unsettle : .settle) },
+      "thread.pin": { thread(row(\.pinned) ? .unpin : .pin) },
+      "thread.undo": model.undoLastAction,
+      "usage.open": { settings(.usage) },
+      "theme.select": { settings(.appearance) },
+      "appearance.cycle": {
+        let modes = ["system", "light", "dark"]
+        let current = UserDefaults.standard.string(forKey: "appearance") ?? "system"
+        let next = modes[((modes.firstIndex(of: current) ?? 0) + 1) % modes.count]
+        UserDefaults.standard.set(next, forKey: "appearance")
+        AppearanceSettingsView.apply(next)
+        return true
+      },
+    ]
+    for index in 1...9 {
+      handlers["thread.jump.\(index)"] = {
+        guard let row = state.orderedThreads[safe: index - 1] else { return false }
+        state.open(row)
+        return true
+      }
+    }
+    return handlers
+  }
 
   var body: some View {
     if state.environments.isEmpty {
@@ -107,7 +188,7 @@ struct RootView: View {
       }
     } else if let model = state.current {
       let settingsModel = settingsEnvironment.flatMap(state.environment) ?? model
-      NavigationSplitView {
+      NavigationSplitView(columnVisibility: $columns) {
         if settingsPage != nil {
           SettingsSidebar(page: $settingsPage)
         } else {
@@ -140,10 +221,11 @@ struct RootView: View {
         }
       }
       .environment(\.rpcConnection, model.viewConnection)
-      .environment(\.keybindings, model.keybindings)
       .sheet(isPresented: $showingPalette) {
-        CommandPaletteView(model: model) { showingPalette = false }
+        CommandPaletteView(model: model, query: paletteQuery) { showingPalette = false }
       }
+      .shortcutHandlers(handlers(model))
+      .onChange(of: state.selectionTag) { state.recordVisit() }
       .modifier(ScriptedPullRequest(model: model))
       .onReceive(NotificationCenter.default.publisher(for: .showSettings)) { note in
         settingsPage = note.object as? SettingsPage ?? settingsPage ?? .general
@@ -153,8 +235,6 @@ struct RootView: View {
       }
       .onReceive(addServerRequests) { _ in addingServer = true }
       .background {
-        Button("") { showingPalette = true }
-          .shortcut("commandPalette.toggle", model.keybindings, fallback: KeyboardShortcut("k", modifiers: .command)).hidden()
         // ⌘+ (⇧⌘=) also zooms in, as in the Electron menu's hidden accelerator.
         Button("") { Zoom.shared.zoomIn() }.keyboardShortcut("+", modifiers: .command).hidden()
       }
@@ -209,8 +289,8 @@ struct ServerSettingsView: View {
 /// ⌘K: jump to a thread by title or content, or run an action.
 struct CommandPaletteView: View {
   let model: AppModel
+  @State var query: String
   let close: () -> Void
-  @State private var query = ""
   @State private var serverMatches: [AppModel.SearchMatch] = []
 
   private var titleMatches: [(id: String, title: String, project: String)] {
@@ -289,6 +369,12 @@ struct CommandPaletteView: View {
       serverMatches = await model.searchThreads(query)
     }
     .onExitCommand(perform: close)
+    .shortcutHandlers([
+      "commandPalette.toggle": {
+        close()
+        return true
+      }
+    ])
   }
 
   private func open(_ id: String) {
@@ -316,20 +402,11 @@ extension Array {
   subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
-private struct KeybindingsKey: EnvironmentKey {
-  static let defaultValue: [Keybinding] = []
-}
-
 private struct RpcConnectionKey: EnvironmentKey {
   static let defaultValue: RpcConnection? = nil
 }
 
 extension EnvironmentValues {
-  var keybindings: [Keybinding] {
-    get { self[KeybindingsKey.self] }
-    set { self[KeybindingsKey.self] = newValue }
-  }
-
   var rpcConnection: RpcConnection? {
     get { self[RpcConnectionKey.self] }
     set { self[RpcConnectionKey.self] = newValue }

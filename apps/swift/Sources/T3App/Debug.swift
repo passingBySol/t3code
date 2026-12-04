@@ -1,4 +1,5 @@
 import AppKit
+import T3Core
 
 /// Env-gated hooks for scripted verification and measurement runs.
 enum Debug {
@@ -136,7 +137,28 @@ enum Debug {
 
   @MainActor private static func send(kind: String, value: String) {
     guard let window = NSApplication.shared.windows.first(where: \.isVisible), let view = window.contentView else { return }
-    if kind == "click" {
+    if kind == "menu" {
+      // `menu:View` logs the menu's items with their key equivalents.
+      for item in NSApp.mainMenu?.items.first(where: { $0.title == value })?.submenu?.items ?? [] where !item.isSeparatorItem {
+        let flags = item.keyEquivalentModifierMask
+        let mods = (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "")
+        trace("menu item \(item.title) \(item.keyEquivalent.isEmpty ? "" : mods + item.keyEquivalent.uppercased())")
+      }
+    } else if kind == "focus" {
+      // `focus:terminal` or `focus:<anchor>`: the first terminal pane, or the
+      // first text field inside a `shortcutAnchor` region (synthetic clicks do not move focus).
+      let region = Shortcuts.shared.anchor(value, in: window).map { $0.convert($0.bounds, to: nil) }
+      var queue = [view]
+      while !queue.isEmpty {
+        let next = queue.removeFirst()
+        let frame = next.convert(next.bounds, to: nil)
+        if value == "terminal" ? next is T3TerminalView : (next as? NSTextField)?.isEditable == true && region?.contains(frame) == true {
+          window.makeFirstResponder(next)
+          break
+        }
+        queue += next.subviews
+      }
+    } else if kind == "click" {
       let xy = value.split(separator: ",").compactMap { Double($0) }
       guard xy.count == 2 else { return }
       let point = view.convert(CGPoint(x: xy[0], y: view.isFlipped ? xy[1] : view.bounds.height - xy[1]), to: nil)
@@ -150,13 +172,21 @@ enum Debug {
       let keys: [String: (String, UInt16)] = [
         "down": (String(UnicodeScalar(NSDownArrowFunctionKey)!), 125), "up": (String(UnicodeScalar(NSUpArrowFunctionKey)!), 126),
         "return": ("\r", 36), "escape": ("\u{1b}", 53), "s": ("s", 1), "x": ("x", 7), "k": ("k", 40),
+        "[": ("[", 33), "]": ("]", 30), "=": ("=", 24), "-": ("-", 27),
       ]
-      let command = value.hasPrefix("cmd+")
-      let key = command ? String(value.dropFirst(4)) : value
-      let (characters, code) = keys[key] ?? (key, 0)
+      // Modifier prefixes: `cmd+shift+b`, `alt+up`, `ctrl+r`.
+      var modifiers: NSEvent.ModifierFlags = []
+      var key = Substring(value)
+      let prefixes: [(String, NSEvent.ModifierFlags)] = [("cmd+", .command), ("shift+", .shift), ("alt+", .option), ("ctrl+", .control)]
+      while let (prefix, flag) = prefixes.first(where: { key.hasPrefix($0.0) && key.count > $0.0.count }) {
+        modifiers.insert(flag)
+        key = key.dropFirst(prefix.count)
+      }
+      let physical = KeyStroke.codes.first { $0.value == "Key\(key.uppercased())" || $0.value == "Digit\(key)" }?.key
+      let (characters, code) = keys[String(key)] ?? (String(key), physical ?? 0)
       for type in [NSEvent.EventType.keyDown, .keyUp] {
         if let event = NSEvent.keyEvent(
-          with: type, location: .zero, modifierFlags: (code >= 123 ? NSEvent.ModifierFlags([.function, .numericPad]) : []).union(command ? .command : []),
+          with: type, location: .zero, modifierFlags: (code >= 123 ? NSEvent.ModifierFlags([.function, .numericPad]) : []).union(modifiers),
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
           characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
         { NSApplication.shared.sendEvent(event) }
@@ -186,6 +216,9 @@ enum Debug {
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
         trace("app \(label)")
       }
+    }
+    NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
+      trace("menu opened: \((note.object as? NSMenu)?.items.prefix(3).map(\.title) ?? [])")
     }
     NotificationCenter.default.addObserver(
       forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main

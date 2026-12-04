@@ -93,6 +93,13 @@ struct ThreadDetailsPanel: View {
       git?.start()
     }
     .onDisappear { git?.stop() }
+    .shortcutHandlers([
+      // The web's branch picker sits under the composer; here it is this row's popover.
+      "composer.branch": {
+        showingGit = true
+        return true
+      }
+    ])
     .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } })) {
       if let reviewing {
         PullRequestDetailView(model: PullRequestModel(ref: reviewing, connection: thread.connection)) { self.reviewing = nil }

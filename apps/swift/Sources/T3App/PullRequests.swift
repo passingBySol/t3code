@@ -157,6 +157,21 @@ struct PullRequestDetailView: View {
       tab = initialTab
       await model.load()
     }
+    .shortcutHandlers(handlers)
+  }
+
+  /// PullRequestDetailPanel.tsx: `#123`; _chat.pull-requests.tsx: the PR's URL.
+  private var handlers: [String: () -> Bool] {
+    let copy = { (text: String?) -> Bool in
+      guard let text else { return false }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(text, forType: .string)
+      return true
+    }
+    return [
+      "pullRequest.copyNumber": { copy("#\(model.ref.number)") },
+      "thread.copyReference": { copy(model.detail?["url"]?.string) },
+    ]
   }
 
   private var header: some View {
