@@ -237,8 +237,12 @@ const SettingsUpdate = Schema.Struct({
   providerInstanceMutation: Schema.optionalKey(ProviderInstanceMutation),
 });
 
+// Middleware sees the payload after the RPC layer decoded it, so validate the decoded shape.
+// Decoding again fails on fields whose wire form differs, such as Duration millis.
+const validateSettingsUpdate = Schema.decodeUnknownSync(Schema.toType(SettingsUpdate));
+
 const requiredScopesForSettingsUpdate = (payload: unknown) => {
-  const input = Schema.decodeUnknownSync(SettingsUpdate)(payload);
+  const input = validateSettingsUpdate(payload);
   const scopes = requiredScopesForServerSettingsPatch(input.patch);
   if (input.providerInstanceMutation === undefined) return scopes;
   // An atomic provider mutation carries an empty patch unless it also changes settings.
