@@ -10,13 +10,14 @@ struct ServersSidebar: View {
   let state: AppState
   let addServer: () -> Void
   @State private var query = ""
+  @State private var step = SidebarStep()
 
   var body: some View {
     VStack(spacing: 0) {
-      SidebarSearchHeader(state: state, query: $query)
+      SidebarSearchHeader(state: state, query: $query) { step = SidebarStep(count: step.count + 1, delta: $0) }
         .padding(.horizontal, Zoom.px(8))
         .padding(.vertical, Zoom.px(4))
-      SidebarView(state: state, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
+      SidebarView(state: state, query: query.trimmingCharacters(in: .whitespacesAndNewlines), step: step)
     }
     .background(Theme.sidebar)
     .navigationSplitViewColumnWidth(min: Zoom.px(220), ideal: Zoom.px(280))
@@ -24,6 +25,12 @@ struct ServersSidebar: View {
       if let model = state.current { SidebarFooter(model: model, addServer: addServer) }
     }
   }
+}
+
+/// One ↑/↓ press from the search field; `count` makes repeated presses distinct.
+struct SidebarStep: Equatable {
+  var count = 0
+  var delta = 0
 }
 
 struct PairingView: View {
@@ -70,6 +77,8 @@ struct PairingView: View {
 struct SidebarSearchHeader: View {
   let state: AppState
   @Binding var query: String
+  /// ↑/↓ in the field walk the matching threads, as the web's search results do.
+  var arrow: (Int) -> Void = { _ in }
   @State private var hovered = false
 
   var body: some View {
@@ -82,6 +91,21 @@ struct SidebarSearchHeader: View {
         TextField("", text: $query)
           .textFieldStyle(.plain)
           .font(.scaled(13, weight: .medium))
+          .onKeyPress(.downArrow) {
+            arrow(1)
+            return .handled
+          }
+          .onKeyPress(.upArrow) {
+            arrow(-1)
+            return .handled
+          }
+          .onKeyPress(.escape) {
+            guard !query.isEmpty else { return .ignored }
+            query = ""
+            return .handled
+          }
+          // Enter keeps the thread the arrows opened and clears the search.
+          .onSubmit { query = "" }
           .overlay(alignment: .leading) {
             if query.isEmpty {
               Text("Search").font(.scaled(13, weight: .medium)).foregroundStyle(Theme.mutedForeground)
@@ -146,6 +170,7 @@ struct SidebarView: View {
   let state: AppState
   /// Trimmed title filter; empty shows every thread.
   let query: String
+  var step = SidebarStep()
   /// "<shelf>|<section>" for shelves toggled away from their default (settled collapsed, working open).
   @State private var shelfToggles: Set<String> = []
   @AppStorage("sidebar.collapsedProjects") private var collapsedProjects = ""
@@ -161,28 +186,44 @@ struct SidebarView: View {
   @State private var renamingProject: ProjectSection?
   @State private var projectTitle = ""
   @State private var removingProject: ProjectSection?
+  /// Clicking a row focuses the list, so ↑/↓ then move between threads like a native list.
+  @FocusState private var focused: Bool
 
   var body: some View {
     let colors = ProjectTint.decode(projectColors)
     let collapsed = Set(collapsedProjects.split(separator: "\n").map(String.init))
-    ScrollView {
-      // One shared minute tick for every relative time; rows only repaint when their label changes.
-      TimelineView(.everyMinute) { context in
-        LazyVStack(alignment: .leading, spacing: Zoom.px(6)) {
-          if state.environments.count > 1 { servers }
-          ForEach(state.sidebar) { section in
-            if let shown = filtered(section) {
-              group(shown, now: context.date, color: colors[section.id], expanded: !collapsed.contains(section.id))
+    ScrollViewReader { proxy in
+      ScrollView {
+        // One shared minute tick for every relative time; rows only repaint when their label changes.
+        TimelineView(.everyMinute) { context in
+          LazyVStack(alignment: .leading, spacing: Zoom.px(6)) {
+            if state.environments.count > 1 { servers }
+            ForEach(state.sidebar) { section in
+              if let shown = filtered(section) {
+                group(shown, now: context.date, color: colors[section.id], expanded: !collapsed.contains(section.id))
+              }
+            }
+            if !query.isEmpty, !state.sidebar.contains(where: { filtered($0) != nil }) {
+              Text("No threads found").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
+                .padding(.horizontal, Zoom.px(10)).frame(height: Zoom.px(32))
             }
           }
-          if !query.isEmpty, !state.sidebar.contains(where: { filtered($0) != nil }) {
-            Text("No threads found").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
-              .padding(.horizontal, Zoom.px(10)).frame(height: Zoom.px(32))
-          }
+          .padding(.horizontal, Zoom.px(8))
+          .padding(.bottom, Zoom.px(8))
         }
-        .padding(.horizontal, Zoom.px(8))
-        .padding(.bottom, Zoom.px(8))
       }
+      .focusable()
+      .focused($focused)
+      .focusEffectDisabled()
+      .onKeyPress(.downArrow) {
+        move(1, proxy: proxy)
+        return .handled
+      }
+      .onKeyPress(.upArrow) {
+        move(-1, proxy: proxy)
+        return .handled
+      }
+      .onChange(of: step) { move(step.delta, proxy: proxy) }
     }
     .alert("Add project", isPresented: $addingProject) {
       TextField("Folder path on the server", text: $projectPath)
@@ -354,7 +395,11 @@ struct SidebarView: View {
       shelf: shelf, active: thread.id == state.selectionTag
     )
     .equatable()
-    .onTapGesture { state.select(tag: thread.id) }
+    .id(thread.id)
+    .onTapGesture {
+      state.select(tag: thread.id)
+      focused = true
+    }
     .overlay(alignment: .top) {
       if dropTarget == thread.id { Rectangle().fill(Theme.primary).frame(height: 2) }
     }
@@ -409,6 +454,28 @@ struct SidebarView: View {
       otherEnvironments: section.otherEnvironments, pinned: keep(section.pinned), working: keep(section.working),
       active: keep(section.active), snoozed: keep(section.snoozed), settled: keep(section.settled))
     return shown.threadCount > 0 ? shown : nil
+  }
+
+  /// Threads in on-screen order: collapsed projects and closed shelves hide theirs.
+  private var visibleRows: [ThreadRow] {
+    let collapsed = Set(collapsedProjects.split(separator: "\n").map(String.init))
+    return state.sidebar.compactMap(filtered).flatMap { section -> [ThreadRow] in
+      guard !collapsed.contains(section.id) || !query.isEmpty else { return [] }
+      let working = shelfToggles.contains("working|\(section.id)") ? [] : section.working
+      let settled = !query.isEmpty || shelfToggles.contains("settled|\(section.id)") ? section.settled : []
+      return section.pinned + working + section.active + section.snoozed + settled
+    }
+  }
+
+  /// Opens the next or previous visible thread; stops at either end, like a list.
+  private func move(_ delta: Int, proxy: ScrollViewProxy) {
+    let rows = visibleRows
+    guard !rows.isEmpty else { return }
+    let index = state.selectionTag.flatMap { tag in rows.firstIndex { $0.id == tag } }
+    let next = index.map { min(max($0 + delta, 0), rows.count - 1) } ?? (delta > 0 ? 0 : rows.count - 1)
+    guard next != index else { return }
+    state.open(rows[next])
+    proxy.scrollTo(rows[next].id)
   }
 
   private func toggleShelf(_ key: String) {

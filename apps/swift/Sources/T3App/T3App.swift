@@ -23,6 +23,7 @@ struct T3App: App {
     Debug.traceOcclusion()
     Debug.scheduleHide()
     Debug.scheduleZoom()
+    Debug.scheduleInput()
   }
 
   var body: some Scene {

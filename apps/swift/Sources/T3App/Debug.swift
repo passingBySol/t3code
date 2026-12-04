@@ -59,6 +59,46 @@ enum Debug {
     }
   }
 
+  /// `T3_INPUT="7:click:150,170;8:key:down;9:key:return"` sends clicks (content-view
+  /// points from the top left) and keys (down, up, return, escape or a character)
+  /// at the given seconds, through the window like real input.
+  @MainActor static func scheduleInput() {
+    for step in (environment["T3_INPUT"] ?? "").split(separator: ";") {
+      let parts = step.split(separator: ":", maxSplits: 2).map(String.init)
+      guard parts.count == 3, let delay = Double(parts[0]) else { continue }
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { send(kind: parts[1], value: parts[2]) }
+    }
+  }
+
+  @MainActor private static func send(kind: String, value: String) {
+    guard let window = NSApplication.shared.windows.first(where: \.isVisible), let view = window.contentView else { return }
+    if kind == "click" {
+      let xy = value.split(separator: ",").compactMap { Double($0) }
+      guard xy.count == 2 else { return }
+      let point = view.convert(CGPoint(x: xy[0], y: view.isFlipped ? xy[1] : view.bounds.height - xy[1]), to: nil)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        if let event = NSEvent.mouseEvent(
+          with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        { window.sendEvent(event) }
+      }
+    } else {
+      let keys: [String: (String, UInt16)] = [
+        "down": (String(UnicodeScalar(NSDownArrowFunctionKey)!), 125), "up": (String(UnicodeScalar(NSUpArrowFunctionKey)!), 126),
+        "return": ("\r", 36), "escape": ("\u{1b}", 53),
+      ]
+      let (characters, code) = keys[value] ?? (value, 0)
+      for type in [NSEvent.EventType.keyDown, .keyUp] {
+        if let event = NSEvent.keyEvent(
+          with: type, location: .zero, modifierFlags: code >= 123 ? [.function, .numericPad] : [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+          characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+        { window.sendEvent(event) }
+      }
+    }
+    trace("input \(kind) \(value) → first responder \(String(describing: window.firstResponder.map { type(of: $0) }))")
+  }
+
   /// The innermost scroll view under `point`, in `view`'s coordinates.
   @MainActor private static func scrollView(in view: NSView, at point: CGPoint) -> NSScrollView? {
     for sub in view.subviews.reversed() {
