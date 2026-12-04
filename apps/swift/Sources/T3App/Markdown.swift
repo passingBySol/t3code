@@ -4,27 +4,21 @@ import T3Core
 /// Parsed blocks by message text. Rows re-render when scrolled back into a
 /// lazy stack or when another row streams; only changed text is re-parsed.
 @MainActor enum MarkdownCache {
-  private final class Entry { let blocks: [MarkdownBlock]; init(_ blocks: [MarkdownBlock]) { self.blocks = blocks } }
-  private static let cache: NSCache<NSString, Entry> = {
-    let cache = NSCache<NSString, Entry>()
-    cache.countLimit = 2_000
-    return cache
-  }()
-
-  private final class Inline { let value: AttributedString; init(_ value: AttributedString) { self.value = value } }
-  private static let inlineCache: NSCache<NSString, Inline> = {
-    let cache = NSCache<NSString, Inline>()
-    cache.countLimit = 10_000
-    return cache
-  }()
+  // Swift dictionaries, not NSCache: bridging a Swift string to an NSString key
+  // hashes and compares it a character at a time through a callback, which
+  // dominated zoom (every row re-renders) on long replies. Swift compares a
+  // string to itself by storage identity, so a row's repeat lookup is cheap.
+  private static var cache: [String: [MarkdownBlock]] = [:]
+  private static var inlineCache: [String: AttributedString] = [:]
 
   static func inline(_ text: String) -> AttributedString {
-    if let hit = inlineCache.object(forKey: text as NSString) { return hit.value }
+    if let hit = inlineCache[text] { return hit }
     let value =
       (try? AttributedString(
         markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(text)
-    inlineCache.setObject(Inline(value), forKey: text as NSString)
+    if inlineCache.count >= 10_000 { inlineCache.removeAll(keepingCapacity: true) }
+    inlineCache[text] = value
     return value
   }
 
@@ -32,13 +26,14 @@ import T3Core
   private static var recent: [(text: String, checkpoint: MarkdownBlock.Checkpoint)] = []
 
   static func blocks(_ text: String) -> [MarkdownBlock] {
-    if let hit = cache.object(forKey: text as NSString) { return hit.blocks }
+    if let hit = cache[text] { return hit }
     let resume = recent.last { entry in
       entry.checkpoint.utf8Offset <= text.utf8.count
         && text.utf8.starts(with: entry.text.utf8.prefix(entry.checkpoint.utf8Offset))
     }?.checkpoint
     let (blocks, checkpoint) = MarkdownBlock.parse(text, resume: resume)
-    cache.setObject(Entry(blocks), forKey: text as NSString)
+    if cache.count >= 2_000 { cache.removeAll(keepingCapacity: true) }
+    cache[text] = blocks
     recent.removeAll { text.utf8.starts(with: $0.text.utf8) }
     recent.append((text, checkpoint))
     if recent.count > 8 { recent.removeFirst() }

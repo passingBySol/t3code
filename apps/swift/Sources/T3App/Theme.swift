@@ -82,9 +82,22 @@ enum Theme {
     level = min(max(level, Self.levels.lowerBound), Self.levels.upperBound)
   }
 
-  func zoomIn() { level = min(Self.levels.upperBound, level + 0.5) }
-  func zoomOut() { level = max(Self.levels.lowerBound, level - 0.5) }
-  func reset() { level = 0 }
+  @MainActor func zoomIn() { step(to: (target ?? level) + 0.5) }
+  @MainActor func zoomOut() { step(to: (target ?? level) - 0.5) }
+  @MainActor func reset() { step(to: 0) }
+
+  /// A zoom step re-renders the whole window, so presses typed during one queue
+  /// up. While more key presses wait, a press only moves the target; the last
+  /// applies it, so ⌘= ⌘= ⌘= costs one re-render and a single press none extra.
+  @ObservationIgnored private var target: Double?
+
+  @MainActor private func step(to next: Double) {
+    target = min(max(next, Self.levels.lowerBound), Self.levels.upperBound)
+    let pending = NSApp.nextEvent(matching: .keyDown, until: .distantPast, inMode: .default, dequeue: false)
+    guard pending == nil, let target else { return }
+    self.target = nil
+    if target != level { level = target }
+  }
 
   static func px(_ value: CGFloat) -> CGFloat { (value * shared.factor).rounded() }
 }
