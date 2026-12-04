@@ -3,15 +3,45 @@ import T3Core
 import T3Net
 
 extension AppModel {
-  /// `server.updateSettings`; the reply is the full ServerSettings.
-  func updateSettings(_ payload: JSON) async {
-    guard let connection = viewConnection else { return }
+  /// `server.updateSettings`; the reply is the full ServerSettings. The change
+  /// applies at once so controls move under the pointer; the reply replaces
+  /// it, and a failure puts the old settings back.
+  @discardableResult func updateSettings(_ payload: JSON) async -> Bool {
+    guard let connection = viewConnection else { return false }
+    let previous = serverSettings
+    let optimistic = Self.applying(payload, to: previous)
+    serverSettings = optimistic
     do {
       serverSettings = try await connection.call("server.updateSettings", payload: payload)
       actionError = nil
+      return true
     } catch {
+      // A settings push that landed meanwhile is the server's truth; keep it.
+      if serverSettings == optimistic { serverSettings = previous }
       actionError = "\(error)"
+      return false
     }
+  }
+
+  /// A local stand-in for the server's `applyServerSettingsPatch`: objects
+  /// merge, `null` removes, and an instance mutation replaces that instance.
+  private static func applying(_ payload: JSON, to settings: JSON) -> JSON {
+    var result = merge(settings, payload["patch"] ?? [:])
+    if let mutation = payload["providerInstanceMutation"], let id = mutation["instanceId"]?.string {
+      var instances = result["providerInstances"]?.object ?? [:]
+      instances[id] = mutation["operation"]?.string == "remove" ? nil : mutation["instance"] ?? instances[id]
+      result = result.setting("providerInstances", .object(instances))
+    }
+    return result
+  }
+
+  private static func merge(_ base: JSON, _ patch: JSON) -> JSON {
+    guard case .object(let fields) = patch else { return patch }
+    var object = base.object ?? [:]
+    for (key, value) in fields {
+      object[key] = value.isNull ? nil : merge(object[key] ?? .null, value)
+    }
+    return .object(object)
   }
 
   func settingToggle(_ key: String) -> Binding<Bool> {
@@ -210,7 +240,7 @@ struct SourceControlSettingsView: View {
     SettingsSection("Tools on the server") {
       SettingsGhostButton(title: scanning ? "Scanning…" : "Rescan") { Task { await scan() } }.disabled(scanning)
     } content: {
-      ForEach((discovery["versionControlSystems"]?.array ?? []) + (discovery["sourceControlProviders"]?.array ?? []), id: \.self) { tool in
+      ForEach((discovery["versionControlSystems"]?.array ?? []) + (discovery["sourceControlProviders"]?.array ?? []), id: \.["kind"]?.string) { tool in
         SettingsRow(tool["label"]?.string ?? tool["kind"]?.string ?? "") {
           Text(Self.toolStatus(tool)).font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
         }
@@ -260,8 +290,9 @@ struct SourceControlSettingsView: View {
         SecureField("", text: $token, prompt: Text("Token")).textFieldStyle(.roundedBorder).frame(width: 160)
         Button("Save") {
           Task {
-            await model.updateSettings(SettingsPatch.githubToken(current: github["tokens"], host: tokenHost, token: token))
-            token = ""
+            if await model.updateSettings(SettingsPatch.githubToken(current: github["tokens"], host: tokenHost, token: token)) {
+              token = ""
+            }
           }
         }
         .controlSize(.small)
@@ -464,7 +495,7 @@ struct DiagnosticsSettingsView: View {
       SettingsRow("Child processes") {
         value("\(processes["processCount"]?.int ?? 0) · \(StorageSettingsView.bytes(processes["totalRssBytes"]?.number)) · \(Self.percent(processes["totalCpuPercent"]?.number))")
       }
-      ForEach(processes["processes"]?.array ?? [], id: \.self) { process in
+      ForEach(processes["processes"]?.array ?? [], id: \.["pid"]?.int) { process in
         HStack {
           Text(process["command"]?.string ?? "").font(Theme.Text.mono).lineLimit(1).truncationMode(.middle)
             .padding(.leading, CGFloat(process["depth"]?.int ?? 0) * 12)
@@ -486,10 +517,11 @@ struct DiagnosticsSettingsView: View {
       SettingsRow("Failures · interruptions · slow") {
         value("\(traces["failureCount"]?.int ?? 0) · \(traces["interruptionCount"]?.int ?? 0) · \(traces["slowSpanCount"]?.int ?? 0)")
       }
-      ForEach((traces["commonFailures"]?.array ?? []).prefix(5), id: \.self) { failure in
+      ForEach((traces["commonFailures"]?.array ?? []).prefix(5), id: \.["name"]?.string) { failure in
         SettingsRow("\(failure["name"]?.string ?? "") ×\(failure["count"]?.int ?? 0)", description: failure["cause"]?.string)
       }
-      ForEach((traces["latestWarningAndErrorLogs"]?.array ?? []).prefix(5), id: \.self) { log in
+      // Read-only snapshot rows with no id of their own; position is identity enough.
+      ForEach(Array((traces["latestWarningAndErrorLogs"]?.array ?? []).prefix(5).enumerated()), id: \.offset) { _, log in
         SettingsRow(log["level"]?.string ?? "", description: log["message"]?.string)
       }
       if let path = traces["traceFilePath"]?.string {
