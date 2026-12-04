@@ -119,6 +119,12 @@ enum Debug {
         windowNumber: NSApplication.shared.windows.first(where: \.isVisible)?.windowNumber ?? 0, context: nil,
         characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)
       else { return }
+      if environment["T3_ZOOM_POST"] != nil {
+        // Through the app's event queue, as a real key press travels.
+        trace(String(format: "zoom key posted at %.3f", CACurrentMediaTime()))
+        NSApplication.shared.postEvent(event, atStart: false)
+        return
+      }
       trace("zoom key \(key) handled \(NSApplication.shared.mainMenu?.performKeyEquivalent(with: event) == true) factor \(Zoom.shared.factor)")
     }
     }

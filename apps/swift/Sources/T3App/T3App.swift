@@ -12,6 +12,10 @@ struct T3App: App {
   @State private var state: AppState
 
   init() {
+    // Writing to a socket or pipe whose peer closed (the server child, ssh, a
+    // CLI client, a forwarded port) raises SIGPIPE, which kills the app
+    // silently. Ignored, the write fails with EPIPE and the caller handles it.
+    signal(SIGPIPE, SIG_IGN)
     let state = AppState()
     _state = State(initialValue: state)
     DesktopShell.shared.attach(state)

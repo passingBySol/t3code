@@ -74,6 +74,10 @@ struct TranscriptTable: NSViewRepresentable {
     private var lastOrigin = CGPoint.zero
     private var topRequested = false
     private var resizePending: Set<String> = []
+    /// Rows a zoom or width change left measured for the old layout. Visible
+    /// rows re-measure at once; these follow in small batches, or when shown.
+    private var stale: Set<String> = []
+    private var drainScheduled = false
 
     override init() {
       super.init()
@@ -122,13 +126,16 @@ struct TranscriptTable: NSViewRepresentable {
         scrollView.contentInsets = NSEdgeInsets(
           top: next.layout.verticalPadding, left: 0, bottom: max(0, next.layout.verticalPadding - next.layout.spacing),
           right: 0)
+        let started = CACurrentMediaTime()
         updateLane(force: true)
+        Debug.trace(String(format: "relayout %d cells in %.0fms at %.3f", cells.count, (CACurrentMediaTime() - started) * 1000, CACurrentMediaTime()))
       }
       let oldIds = entries.map(\.id)
       entries = next.entries
       let ids = entries.map(\.id)
       let present = Set(ids)
       cells = cells.filter { present.contains($0.key) }
+      stale.formIntersection(present)
       var resized = IndexSet()
       for (index, entry) in entries.enumerated() {
         guard let cell = cells[entry.id], cell.version != entry.version else { continue }
@@ -161,6 +168,7 @@ struct TranscriptTable: NSViewRepresentable {
     /// Renders `entry` into `cell`, measuring it when its size may have
     /// changed. Returns whether the height changed.
     @discardableResult private func configure(_ cell: TranscriptCell, _ entry: Entry) -> Bool {
+      stale.remove(cell.id)
       cell.version = entry.version
       cell.lane = lane
       // Rows read the zoom through Observation, which reaches the hosted graph
@@ -207,17 +215,53 @@ struct TranscriptTable: NSViewRepresentable {
       let widthChanged = next.width != lane.width
       lane = next
       table.tableColumns.first?.width = scrollView.contentView.bounds.width
+      // Rebuilding every cached row before the first frame made zooming lag;
+      // only rows within a screen of the viewport re-measure now.
+      let near = table.rows(in: clip.bounds.insetBy(dx: 0, dy: -clip.bounds.height))
       var resized = IndexSet()
       for (index, entry) in entries.enumerated() {
         guard let cell = cells[entry.id] else { continue }
         if widthChanged || force {
-          if configure(cell, entry) { resized.insert(index) }
+          if NSLocationInRange(index, near) || near.length == 0 {
+            if configure(cell, entry) { resized.insert(index) }
+          } else {
+            stale.insert(entry.id)
+          }
         } else {
           cell.lane = lane
           cell.needsLayout = true
         }
       }
       if !resized.isEmpty { noteHeights(resized) }
+      if !stale.isEmpty { scheduleDrain() }
+    }
+
+    private func scheduleDrain() {
+      guard !drainScheduled else { return }
+      drainScheduled = true
+      DispatchQueue.main.async { [weak self] in self?.drain() }
+    }
+
+    /// Re-measures up to eight stale rows, nearest the viewport first, keeping
+    /// the reader's place, then yields so input and frames stay responsive.
+    private func drain() {
+      drainScheduled = false
+      guard !stale.isEmpty else { return }
+      let middle = table.rows(in: clip.bounds).location
+      let batch = entries.indices.filter { stale.contains(entries[$0].id) }
+        .sorted { abs($0 - middle) < abs($1 - middle) }.prefix(8)
+      adjusting = true
+      defer { adjusting = false }
+      let anchor = following ? nil : topAnchor()
+      var resized = IndexSet()
+      for index in batch {
+        if let cell = cells[entries[index].id], configure(cell, entries[index]) { resized.insert(index) }
+      }
+      if !resized.isEmpty {
+        noteHeights(resized)
+        if following { scrollToBottom() } else if let anchor { restore(anchor) }
+      }
+      if !stale.isEmpty { scheduleDrain() }
     }
 
     private func noteHeights(_ rows: IndexSet) {
@@ -340,7 +384,9 @@ struct TranscriptTable: NSViewRepresentable {
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-      cell(at: row)
+      let cell = cell(at: row)
+      if stale.contains(cell.id), configure(cell, entries[row]) { cellResized(cell) }
+      return cell
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
