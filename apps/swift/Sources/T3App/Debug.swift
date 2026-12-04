@@ -57,7 +57,7 @@ enum Debug {
           sorted[sorted.count / 2], sorted[sorted.count * 9 / 10], sorted.last!))
       }
       frameCosts = []
-      trace("scripted scroll \(key)")
+      trace("scripted scroll \(key) active \(NSApplication.shared.isActive) key \(window.isKeyWindow)")
     }
   }
 
@@ -73,6 +73,22 @@ enum Debug {
         queue += view.subviews
       }
       for (name, count) in counts.sorted(by: { $0.value > $1.value }).prefix(25) { trace("census \(count) \(name)") }
+    }
+  }
+
+  /// Experiment: `T3_UNMOVABLE=1` marks windows non-movable.
+  @MainActor static func scheduleUnmovable() {
+    guard environment["T3_UNMOVABLE"] != nil else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      for window in NSApplication.shared.windows where window.isVisible { window.isMovable = false }
+    }
+  }
+
+  /// Experiment: `T3_NO_FULLSIZE=1` drops the full-size content view style.
+  @MainActor static func scheduleNoFullSize() {
+    guard environment["T3_NO_FULLSIZE"] != nil else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      for window in NSApplication.shared.windows where window.isVisible { window.styleMask.remove(.fullSizeContentView) }
     }
   }
 
@@ -207,4 +223,72 @@ enum Debug {
 extension CGPoint {
   /// AppKit screen points (origin bottom-left) to CoreGraphics global ones (origin top-left).
   var flippedForCG: CGPoint { CGPoint(x: x, y: (NSScreen.screens.first?.frame.height ?? 0) - y) }
+}
+
+/// `T3_FRAME_METER=1` measures scroll smoothness as the reader sees it: a
+/// display link samples the transcript's scroll offset every refresh, and each
+/// scroll burst logs how many refreshes showed a new position versus a stale one.
+@MainActor final class FrameMeter: NSObject {
+  static let shared = FrameMeter()
+  private var link: CADisplayLink?
+  private var lastOffset: CGFloat?
+  private var lastMove: CFTimeInterval = 0
+  private var moved = 0
+  private var stale = 0
+  private var gaps: [Double] = []
+  private var lastFrame: CFTimeInterval = 0
+  private weak var scrollView: NSScrollView?
+  private var lastSearch: CFTimeInterval = 0
+  private weak var lastScroll: NSScrollView?
+
+  func start() {
+    guard Debug.environment["T3_FRAME_METER"] != nil, link == nil,
+      let window = NSApplication.shared.windows.first(where: \.isVisible)
+    else { return }
+    link = window.displayLink(target: self, selector: #selector(tick(_:)))
+    link?.add(to: .main, forMode: .common)
+  }
+
+  @objc private func tick(_ link: CADisplayLink) {
+    let now = link.timestamp
+    if lastFrame > 0 { gaps.append((now - lastFrame) * 1000) }
+    lastFrame = now
+    if scrollView?.window == nil || now - lastSearch > 1 {
+      scrollView = Self.transcript()
+      lastSearch = now
+    }
+    guard let scroll = scrollView else { return }
+    let offset = scroll.contentView.bounds.origin.y
+    defer { lastOffset = offset; lastScroll = scroll }
+    if lastScroll !== scroll { return }
+    guard let lastOffset else { return }
+    if offset != lastOffset {
+      moved += 1
+      lastMove = now
+    } else if now - lastMove < 0.05 {
+      stale += 1
+    } else if moved > 10 {
+      let period = (link.targetTimestamp - link.timestamp) * 1000
+      let late = gaps.filter { $0 > period * 1.5 }.count
+      Debug.trace(String(format: "frame meter: %d moved, %d stale refreshes, %d late callbacks, period %.1fms", moved, stale, late, period))
+      moved = 0; stale = 0; gaps = []
+    } else {
+      moved = 0; stale = 0; gaps = []
+    }
+  }
+
+  /// The tallest vertical scroll view: the transcript.
+  private static func transcript() -> NSScrollView? {
+    guard let root = NSApplication.shared.windows.first(where: \.isVisible)?.contentView else { return nil }
+    var best: NSScrollView?
+    var queue = [root]
+    while !queue.isEmpty {
+      let view = queue.removeFirst()
+      if let scroll = view as? NSScrollView, (scroll.documentView?.frame.height ?? 0) > (best?.documentView?.frame.height ?? 0) {
+        best = scroll
+      }
+      queue += view.subviews
+    }
+    return best
+  }
 }
