@@ -1321,6 +1321,8 @@ final class AppState {
   var sidebar: [ProjectSection] = []
   var pairingError: String?
   var pairing = false
+  /// The server this app starts and connects to (LocalBackend.swift).
+  let localBackend = LocalBackend()
 
   var current: AppModel? { environments.first { $0.key == selectedKey } ?? environments.first }
 
@@ -1331,10 +1333,14 @@ final class AppState {
       Task { for link in links.split(separator: ",") { await pair(String(link), remember: false) } }
       return
     }
-    for (server, bearer) in CredentialStore.loadAll() { add(AppModel(server: server, bearer: bearer)) }
+    // `T3_SKIP_SAVED_SERVERS` keeps scripted runs of the local server off the keychain.
+    if Debug.environment["T3_SKIP_SAVED_SERVERS"] == nil {
+      for (server, bearer) in CredentialStore.loadAll() { add(AppModel(server: server, bearer: bearer)) }
+    }
+    startLocalBackend()
   }
 
-  private func add(_ environment: AppModel) {
+  func add(_ environment: AppModel) {
     environment.onActivate = { [weak self, weak environment] in
       guard let self, let environment else { return }
       if self.selectedKey != environment.key {

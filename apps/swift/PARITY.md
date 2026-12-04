@@ -10,8 +10,22 @@ Legend: [x] done and verified · [~] partial · [ ] not started
 
 - `swift build -c release` from `apps/swift` (macOS 15+, Swift 6).
 - `scripts/bundle.sh` wraps the binary in `.build/T3 Code (Swift).app`.
-  Notifications and the Dock badge need the bundle.
-- On first launch, paste a pairing link from `t3 pair` or Settings → Connections.
+  Notifications and the Dock badge need the bundle. It also builds the server
+  (`vp pack` in `apps/server`, after `vp i`), installs the server's runtime
+  native packages into `.build/server-runtime` with npm (re-run only when
+  their versions change), and copies the server, those packages, the host's
+  Node and `apps/web/dist` (when built) into `Contents/Resources/server`.
+  `T3_BUNDLE_SERVER=0` skips that.
+- On launch the app starts its own server and connects to it, like the
+  desktop app. Its data lives in the T3 home: `T3CODE_HOME`, else Settings →
+  Server → T3 home, else `~/.t3` (the desktop app's default). Only one server
+  can own a home, so quit the desktop app first or pick another home. Node
+  and the server entry default to the bundled ones; `T3CODE_NODE` /
+  `T3CODE_SERVER_ENTRY` or the same settings page override them (without a
+  bundled Node the app asks the login shell). `T3_LOCAL_SERVER=0` or the
+  toggle turns it off. The log is `<home>/userdata/logs/server-child.log`.
+- For remote servers, paste a pairing link from `t3 pair` or Settings → Connections.
+- Scripted runs: `T3_SKIP_SAVED_SERVERS=1` skips the keychain's saved servers.
 
 ## Verification
 
@@ -34,6 +48,7 @@ Legend: [x] done and verified · [~] partial · [ ] not started
 
 ## Connection and sync
 
+- [x] Local server (`LocalBackend.swift`, the desktop app's `src/backend`): starts the bundled server with the desktop bootstrap envelope on fd 3 (desktop mode, port scanned from 3773, T3 home, rotating bootstrap secret, network / Tailscale exposure read from the desktop app's `desktop-settings.json`), signs in with the bootstrap token without pairing, restarts with backoff (0.5 s doubling to 10 s; not after exit 78, another server owns the home), installs the `<home>/bin/t3` shim, stops on quit (SIGTERM, SIGKILL after 5 s); the server exits by itself when the app dies. Verified with a temp home: connect, restart after killing the server, exit on quit and on app SIGKILL, exit 78 shown. Not yet: changing exposure from this app (it reads the desktop app's setting), resource monitor, desktop telemetry / browser fds, the local server's session is not kept across launches (a new one each launch, as the desktop app does)
 - [x] Pairing link → OAuth token exchange → bearer; keychain storage
 - [x] Effect RPC over WebSocket (acks, interrupts, pings, 15 s liveness)
 - [x] Reconnect with exponential backoff

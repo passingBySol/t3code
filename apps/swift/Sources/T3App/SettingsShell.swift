@@ -279,7 +279,9 @@ struct SettingsDetail: View {
     case .archive: EmptyView()
     case .usage: UsageSettingsView(model: model)
     case .diagnostics: DiagnosticsSettingsView(model: model)
-    case .server: ServerSettingsView(model: model, state: state)
+    case .server:
+      LocalServerSettingsView(backend: state.localBackend)
+      ServerSettingsView(model: model, state: state)
     }
   }
 }

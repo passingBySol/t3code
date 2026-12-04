@@ -33,6 +33,11 @@ struct PairingView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
+      if done == nil, case .failed = state.localBackend.phase {
+        LocalServerSettingsView(backend: state.localBackend).padding(.bottom, 20)
+      } else if done == nil, state.localBackend.phase != .off {
+        LocalBackendStatus(backend: state.localBackend).padding(.bottom, 20)
+      }
       Text("Connect to a T3 Code server").font(.title2.bold())
       Text("Paste a pairing link from `t3 pair` or Settings → Connections.")
         .foregroundStyle(.secondary)

@@ -24,5 +24,28 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# The local server the app starts and supervises (LocalBackend.swift): the
+# server bundle, the native packages it loads from beside it (as the desktop
+# packaging does), and the Node that runs it. T3_BUNDLE_SERVER=0 skips this;
+# the app then looks for Node on the login shell PATH and needs a server entry
+# in Settings → Server.
+if [ "${T3_BUNDLE_SERVER:-1}" = 1 ]; then
+  (cd ../server && vp pack >/dev/null)
+  RUNTIME=.build/server-runtime
+  mkdir -p "$RUNTIME"
+  node scripts/server-runtime-package.ts > "$RUNTIME/package.next.json"
+  if ! cmp -s "$RUNTIME/package.next.json" "$RUNTIME/package.json" || [ ! -d "$RUNTIME/node_modules" ]; then
+    mv "$RUNTIME/package.next.json" "$RUNTIME/package.json"
+    rm -r "$RUNTIME/node_modules" 2>/dev/null || true
+    (cd "$RUNTIME" && npm install --omit=dev --no-package-lock --no-audit --no-fund --loglevel=error)
+  fi
+  SERVER="$APP/Contents/Resources/server"
+  mkdir -p "$SERVER"
+  rsync -a --exclude '*.map' ../server/dist/ "$SERVER/dist/"
+  # The web client, for browsers that reach this server over the network.
+  if [ -d ../web/dist ]; then rsync -a ../web/dist/ "$SERVER/dist/client/"; fi
+  cp -R "$RUNTIME/node_modules" "$SERVER/node_modules"
+  cp "$(node -p process.execPath)" "$SERVER/node"
+fi
 codesign --force --sign - "$APP" >/dev/null 2>&1
 echo "$APP"
