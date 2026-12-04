@@ -627,18 +627,23 @@ struct ProjectHeader: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      Group {
-        SidebarIconButton(icon: "paintpalette", label: "Project color", size: 24) { picking = true }
-          .popover(isPresented: $picking, arrowEdge: .bottom) {
-            ProjectColorPanel(name: section.title, color: color, setColor: setColor)
-          }
-        SidebarIconButton(icon: "square.and.pencil", label: "New thread in \(section.title)", size: 24, action: newThread)
+      // Out of the layout until hovered, so the count sits flush right and
+      // slides left to make room, instead of leaving a gap for hidden buttons.
+      if hovered || picking {
+        HStack(spacing: 2) {
+          SidebarIconButton(icon: "paintpalette", label: "Project color", size: 24) { picking = true }
+            .popover(isPresented: $picking, arrowEdge: .bottom) {
+              ProjectColorPanel(name: section.title, color: color, setColor: setColor)
+            }
+          SidebarIconButton(icon: "square.and.pencil", label: "New thread in \(section.title)", size: 24, action: newThread)
+        }
+        .transition(.opacity.combined(with: .move(edge: .trailing)))
       }
-      .opacity(hovered || picking ? 1 : 0)
-      .allowsHitTesting(hovered || picking)
     }
     .padding(.trailing, Zoom.px(4))
     .frame(height: Zoom.px(32))
+    .clipped()
+    .animation(.easeOut(duration: 0.15), value: hovered || picking)
     .onHover { hovered = $0 }
   }
 }
