@@ -42,6 +42,10 @@ Legend: [x] done and verified · [~] partial · [ ] not started
   `T3Core/ThreadCommands.swift` and `ThreadAction.swift`) decodes as
   `OrchestrationV2Command`, and every pull request input
   (`T3Core/PullRequestPayloads.swift`) decodes as its contract schema.
+- `node harness/check-chat-canvas.ts`: `T3Core/ChatCanvasLayout.swift` vs
+  the web's `resolveChatCanvasLayout` (no preview) and
+  `resolveThreadDetailsCardLayout`, imported from apps/web source (needs
+  `vp i` so apps/web resolves its packages).
 - `node harness/check-relay.ts`: the T3 Connect client against a local relay
   stand-in and the dev server. `--serve` keeps it up for app runs with
   `T3_RELAY_URL` and `T3_CONNECT_CLERK_TOKEN` (add `T3_CONNECT_AUTO=1`).
@@ -84,6 +88,8 @@ Legend: [x] done and verified · [~] partial · [ ] not started
 - [x] Live streaming follows the bottom until the reader scrolls up (wheel or trackpad), and resumes once they scroll back down; verified with a Fake Codex stream and scripted wheel events (`T3_SCROLL_UP_AFTER`)
 - [x] "Working for 12s" row while a run is active (ticks once a second while on screen)
 - [x] Windowed rendering (60 rows, grows on scroll-up)
+- [x] Chat lane placement: transcript, queue and composer sit where `resolveChatCanvasLayout` puts them (sm padding, max width, the details card as an obstacle with 32px clearance), in CSS pixels scaled by the zoom; parity-checked (`check-chat-canvas.ts`). Below the width where the web shows the details card inline, the card opens as a popover from its toggle, as on the web. Not ported: the preview mini-player branch (this app has no mini-player), the find bar as a card obstacle
+- [x] Timeline minimap (prompt rail): one tick per loaded prompt at the transcript's left edge, bright while in view; hovering fans the ticks and shows the prompt (bold, one line) with three lines of the turn's last reply; click jumps with the prompt 24px below the top (animated unless Reduce Motion), paging it into the window when needed; previous / next turn buttons above and below; wheel over it scrolls the transcript; visible only when the side gutter is 48px or more, else on hover. Arrow / Home / End / Return / Space once focused. Verified with scripted hover and click (`T3_INPUT` `move:`). Not verified: Tab focus and real wheel events over the rail. Differs: the card text is not selectable; prompts the server has not paged in yet are not on the rail (same as the web)
 - [x] Expandable command output (`subscribeCommandOutput`); terminal model ported from shared/terminalOutput.ts, fuzz-tested (`t3-parity terminal`); colours not rendered yet
 - [x] Diffs per turn (click a checkpoint) and full thread (toolbar), verified live
 - [x] Checkpoint restore: conversation only, or conversation + files for worktree threads (the server refuses worktrees nested in a path another thread uses). Both verified live: a file restore removed the later turn's file and reset `NOTES.md` in the worktree

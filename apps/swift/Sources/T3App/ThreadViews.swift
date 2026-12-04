@@ -28,7 +28,11 @@ struct ThreadView: View {
   @State private var restoring: (checkpointId: String, files: Bool)?
   /// Folded turns the reader opened. Closed folds never build their rows.
   @State private var expanded: Set<String> = []
-  @State private var width: CGFloat = 0
+  @State private var canvasSize = CGSize.zero
+  /// The canvas's trailing edge in the window: the window width, for the lane's breakpoint.
+  @State private var viewportWidth: CGFloat = 0
+  /// The details card as a popover, when the canvas is too narrow for it inline.
+  @State private var showingDetailsPopover = false
   /// The one transcript row whose text is selectable: the last one hovered.
   @State private var selectableRow: String?
 
@@ -84,77 +88,114 @@ struct ThreadView: View {
 
   private static func hash(_ values: AnyHashable...) -> Int { values.hashValue }
 
-  /// The details card floats over the transcript's right edge, as on the web;
-  /// when the window is too narrow for both, the lane shifts left to clear it.
-  private var detailsInset: CGFloat {
-    guard showingDetails else { return 0 }
-    // The lane centers in what's left after the inset, so clearing the card
-    // takes twice the overlap, capped where the lane starts to shrink instead.
-    let clearance = ThreadDetailsPanel.width + Zoom.px(24)
-    return min(clearance, max(0, min(width, Theme.chatContentMaxWidth) + 2 * clearance - width))
+  /// The details card floats over the canvas's top-right corner, as on the
+  /// web, and the lane moves left of it; see `ChatCanvasMetrics`.
+  private var canvas: ChatCanvasMetrics {
+    ChatCanvasMetrics(
+      detailsOpen: showingDetails, height: canvasSize.height, viewportWidth: viewportWidth,
+      maxContentWidth: ThemeStore.shared.chatContentMaxWidth, zoom: Zoom.shared.factor)
+  }
+
+  private var detailsInline: Bool { canvas.detailsCardInline(width: canvasSize.width) }
+
+  /// Puts a view that centers itself, at most the lane's max width, inside
+  /// `inset` side padding (the composer and its drawers) onto the lane.
+  private func onLane(_ inset: CGFloat) -> EdgeInsets {
+    let lane = canvas.lane(width: canvasSize.width)
+    return EdgeInsets(
+      top: 0, leading: max(0, lane.x - inset), bottom: 0,
+      trailing: max(0, canvasSize.width - lane.x - lane.width - inset))
+  }
+
+  /// timelineMinimapItems.ts `deriveTimelineMinimapItems`: each prompt with
+  /// the last reply of its turn.
+  private var prompts: [PromptRailView.Item] {
+    var prompts: [PromptRailView.Item] = []
+    for row in model.rows {
+      if row.kind == .user {
+        prompts.append(.init(id: row.id, userText: row.body))
+      } else if row.kind == .assistant, !prompts.isEmpty {
+        prompts[prompts.count - 1].assistantText = row.body
+      }
+    }
+    return prompts
+  }
+
+  /// MessagesTimeline's minimap `onSelect`: the prompt's top 24px below the
+  /// viewport's, paging it into the window first if needed.
+  private func jump(to id: String) {
+    guard let position = model.timeline.firstIndex(where: { $0.id == id }) else { return }
+    window = max(window, model.timeline.count - position)
+    reveal = TranscriptTable.Reveal(id: id, serial: (reveal?.serial ?? 0) + 1, top: Zoom.px(24))
+  }
+
+  private var detailsPanel: some View {
+    ThreadDetailsPanel(
+      thread: model, context: context, sourceControl: sourceControl, openThread: openThread,
+      openChanges: { diffTarget = DiffTarget(checkpointId: nil, title: "All changes in this thread") }
+    )
   }
 
   var body: some View {
     VStack(spacing: 0) {
       if finding { findBar }
-      TranscriptTable(
-        entries: entries,
-        layout: TranscriptTable.Layout(
-          maxWidth: Theme.chatContentMaxWidth, gutter: Zoom.px(24), trailingInset: detailsInset,
-          spacing: Zoom.px(16), verticalPadding: Zoom.px(20), zoom: Zoom.shared.factor),
-        reveal: reveal, connection: connection
-      ) {
-        Task {
-          // Everything loaded is already on screen: page in older history.
-          if model.timeline.count <= window { await model.loadEarlier() }
-          window += ThreadView.page
+      VStack(spacing: 0) {
+        TranscriptTable(
+          entries: entries,
+          layout: TranscriptTable.Layout(
+            canvas: canvas, spacing: Zoom.px(16), verticalPadding: Zoom.px(20), zoom: Zoom.shared.factor),
+          reveal: reveal, connection: connection, prompts: prompts, jump: jump(to:)
+        ) {
+          Task {
+            // Everything loaded is already on screen: page in older history.
+            if model.timeline.count <= window { await model.loadEarlier() }
+            window += ThreadView.page
+          }
         }
-      }
-      .task { await Debug.scriptedScroll() }
-      .onChange(of: found.entryId) { _, entry in
-        guard let entry else { return }
-        let folded = model.timeline.first { $0.fold?.hidden.contains { $0.id == entry } == true }
-        if let folded { expanded.insert(folded.id) }
-        guard let position = model.timeline.firstIndex(where: { $0.id == (folded?.id ?? entry) }) else { return }
-        window = max(window, model.timeline.count - position)
-        reveal = TranscriptTable.Reveal(id: entry, serial: (reveal?.serial ?? 0) + 1)
-      }
-      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-      .overlay(alignment: .topTrailing) {
-        if showingDetails {
-          ThreadDetailsPanel(
-            thread: model, context: context, sourceControl: sourceControl, openThread: openThread,
-            openChanges: { diffTarget = DiffTarget(checkpointId: nil, title: "All changes in this thread") }
-          )
-          .padding(Zoom.px(12))
+        .task { await Debug.scriptedScroll() }
+        .onChange(of: found.entryId) { _, entry in
+          guard let entry else { return }
+          let folded = model.timeline.first { $0.fold?.hidden.contains { $0.id == entry } == true }
+          if let folded { expanded.insert(folded.id) }
+          guard let position = model.timeline.firstIndex(where: { $0.id == (folded?.id ?? entry) }) else { return }
+          window = max(window, model.timeline.count - position)
+          reveal = TranscriptTable.Reveal(id: entry, serial: (reveal?.serial ?? 0) + 1)
         }
-      }
-      VStack(spacing: Zoom.px(8)) {
-        if let error = model.error {
-          Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).lineLimit(3)
+        .overlay(alignment: .topTrailing) {
+          if showingDetails, detailsInline {
+            detailsPanel.padding(Zoom.px(12))
+          }
         }
-        ForEach(model.pendingRequests) { request in
-          PendingRequestView(request: request, thread: model)
+        VStack(spacing: Zoom.px(8)) {
+          if let error = model.error {
+            Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).lineLimit(3)
+          }
+          ForEach(model.pendingRequests) { request in
+            PendingRequestView(request: request, thread: model)
+          }
+          if !model.queue.queued.isEmpty {
+            QueueView(thread: model)
+          }
         }
-        if !model.queue.queued.isEmpty {
-          QueueView(thread: model)
+        .padding(onLane(16))
+        // `T3_TERMINAL_INPUT` opens the terminal and types into it, for scripted checks.
+        Color.clear.frame(height: 0).task(id: model.rows.count) {
+          if shell == nil, Debug.environment["T3_TERMINAL_INPUT"] != nil { shell = terminal() }
         }
+        ComposerView(
+          settings: model.settings, providers: providers, running: model.running, assist: assist,
+          onSend: { text, images in Task { await model.send(text, images: images) } },
+          onQueue: { text in Task { await model.enqueue(text) } },
+          onStop: { Task { await model.interrupt() } },
+          onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
+          onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
+          onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } })
+        .padding(onLane(16))
       }
-      .frame(maxWidth: Theme.chatContentMaxWidth)
-      .padding(.trailing, detailsInset)
-      // `T3_TERMINAL_INPUT` opens the terminal and types into it, for scripted checks.
-      Color.clear.frame(height: 0).task(id: model.rows.count) {
-        if shell == nil, Debug.environment["T3_TERMINAL_INPUT"] != nil { shell = terminal() }
+      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+        canvasSize = frame.size
+        viewportWidth = frame.maxX
       }
-      ComposerView(
-        settings: model.settings, providers: providers, running: model.running, assist: assist,
-        onSend: { text, images in Task { await model.send(text, images: images) } },
-        onQueue: { text in Task { await model.enqueue(text) } },
-        onStop: { Task { await model.interrupt() } },
-        onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
-        onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
-        onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } })
-      .padding(.trailing, detailsInset)
       // The web docks the terminal drawer under the composer, full width.
       if let shell {
         Divider()
@@ -186,8 +227,11 @@ struct ThreadView: View {
       ToolbarSpacerIfAvailable()
       ToolbarItem(placement: .primaryAction) {
         HStack(spacing: Zoom.px(4)) {
-          PanelToggle(icon: "list.bullet.rectangle", on: showingDetails) { showingDetails.toggle() }
-            .help("Toggle thread details")
+          PanelToggle(icon: "list.bullet.rectangle", on: detailsInline ? showingDetails : showingDetailsPopover) {
+            if detailsInline { showingDetails.toggle() } else { showingDetailsPopover.toggle() }
+          }
+          .help("Toggle thread details")
+          .popover(isPresented: $showingDetailsPopover, arrowEdge: .bottom) { detailsPanel }
           PanelToggle(icon: "rectangle.bottomthird.inset.filled", on: shell != nil) {
             shell = shell == nil ? terminal() : nil
           }

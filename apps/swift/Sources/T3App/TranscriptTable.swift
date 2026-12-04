@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import T3Core
 import T3Net
 
 /// The chat transcript: an AppKit table whose rows host SwiftUI views.
@@ -21,18 +22,18 @@ struct TranscriptTable: NSViewRepresentable {
   }
 
   struct Layout: Equatable {
-    var maxWidth: CGFloat
-    var gutter: CGFloat
-    var trailingInset: CGFloat
+    var canvas: ChatCanvasMetrics
     var spacing: CGFloat
     var verticalPadding: CGFloat
     var zoom: CGFloat
   }
 
-  /// Scrolls `id` to the center once per new `serial`.
+  /// Scrolls `id` to the center once per new `serial`, or, with `top`, puts
+  /// its top that far below the viewport's with an animation.
   struct Reveal: Equatable {
     let id: String
     let serial: Int
+    var top: CGFloat?
   }
 
   static let loaderId = "transcript-loader"
@@ -41,6 +42,10 @@ struct TranscriptTable: NSViewRepresentable {
   let layout: Layout
   var reveal: Reveal?
   let connection: RpcConnection?
+  /// One per prompt in the loaded history, oldest first, for the prompt rail.
+  var prompts: [PromptRailView.Item] = []
+  /// The rail picked a prompt.
+  var jump: (String) -> Void = { _ in }
   /// The reader neared the top while a loader row is present.
   let reachedTop: () -> Void
 
@@ -78,6 +83,11 @@ struct TranscriptTable: NSViewRepresentable {
     /// rows re-measure at once; these follow in small batches, or when shown.
     private var stale: Set<String> = []
     private var drainScheduled = false
+    private let rail = PromptRailView()
+    private var promptIds: [String] = []
+    /// Each prompt's table row, or -1 outside the loaded window.
+    private var railRows: [Int] = []
+    private var visibleRows: NSRange?
 
     override init() {
       super.init()
@@ -99,6 +109,7 @@ struct TranscriptTable: NSViewRepresentable {
       table.delegate = self
 
       scrollView.documentView = table
+      scrollView.addSubview(rail)
       scrollView.hasVerticalScroller = true
       scrollView.hasHorizontalScroller = false
       scrollView.horizontalScrollElasticity = .none
@@ -120,6 +131,7 @@ struct TranscriptTable: NSViewRepresentable {
       let anchor = following ? nil : topAnchor()
       reachedTop = next.reachedTop
       connection = next.connection
+      rail.select = next.jump
       if next.layout != layout {
         if layout != nil, next.layout.zoom != layout?.zoom { auditSoon() }
         layout = next.layout
@@ -148,9 +160,41 @@ struct TranscriptTable: NSViewRepresentable {
         noteHeights(resized)
       }
       if following { scrollToBottom() } else if let anchor { restore(anchor) }
-      if let reveal = next.reveal, reveal != self.reveal { center(reveal.id) }
+      if let reveal = next.reveal, reveal != self.reveal { show(reveal) }
       reveal = next.reveal
+      let promptIds = next.prompts.map(\.id)
+      if ids != oldIds || promptIds != self.promptIds {
+        self.promptIds = promptIds
+        let rowById = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        railRows = promptIds.map { rowById[$0] ?? -1 }
+        visibleRows = nil
+      }
+      updateRail(next.prompts)
       checkTop()
+    }
+
+    // MARK: Prompt rail
+
+    private func updateRail(_ prompts: [PromptRailView.Item]) {
+      guard let layout else { return }
+      let zoom = layout.zoom
+      rail.frame = NSRect(x: 0, y: 0, width: Zoom.px(376), height: scrollView.bounds.height)
+      rail.canvasHeight = layout.canvas.height
+      let (viewport, content) = (scrollView.bounds.width / zoom, lane.width / zoom)
+      rail.update(
+        items: prompts, rows: railRows,
+        hitStripWidth: PromptRail.hitStripWidth(viewportWidth: viewport, contentWidth: content),
+        persistent: PromptRail.hasPersistentGutter(viewportWidth: viewport, contentWidth: content), zoom: zoom)
+      refreshRail()
+    }
+
+    /// Hands the rail the rows in view when they change; one range lookup per scroll event.
+    private func refreshRail() {
+      let rows = table.rows(in: clip.bounds)
+      guard rows != visibleRows else { return }
+      visibleRows = rows
+      guard rows.length > 0 else { return }
+      rail.setVisible(rows.location...(NSMaxRange(rows) - 1))
     }
 
     // MARK: Cells
@@ -203,14 +247,13 @@ struct TranscriptTable: NSViewRepresentable {
         let anchor = following ? nil : topAnchor()
         noteHeights([index])
         if following { scrollToBottom() } else if let anchor { restore(anchor) }
+        refreshRail()
       }
     }
 
     private func updateLane(force: Bool = false) {
       guard let layout else { return }
-      let available = scrollView.contentView.bounds.width - layout.trailingInset
-      let width = max(1, min(layout.maxWidth, available - 2 * layout.gutter)).rounded(.down)
-      let next = (x: max(0, ((available - width) / 2).rounded()), width: width)
+      let next = layout.canvas.lane(width: scrollView.contentView.bounds.width)
       guard force || next != lane else { return }
       let widthChanged = next.width != lane.width
       lane = next
@@ -313,10 +356,27 @@ struct TranscriptTable: NSViewRepresentable {
       scroll(to: rect.minY - (reflowed ? anchor.offset * rect.height / max(anchor.height, 1) : anchor.offset))
     }
 
-    private func center(_ id: String) {
-      guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-      scroll(to: table.rect(ofRow: index).midY - clip.bounds.height / 2)
-      following = atBottom
+    private func show(_ reveal: Reveal) {
+      guard let index = entries.firstIndex(where: { $0.id == reveal.id }) else { return }
+      guard let top = reveal.top else {
+        scroll(to: table.rect(ofRow: index).midY - clip.bounds.height / 2)
+        following = atBottom
+        return
+      }
+      following = false
+      let target = clip.constrainBoundsRect(
+        NSRect(origin: NSPoint(x: 0, y: table.rect(ofRow: index).minY - top), size: clip.bounds.size)
+      ).origin
+      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        scroll(to: target.y)
+      } else {
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0.3
+          context.allowsImplicitAnimation = true
+          clip.animator().setBoundsOrigin(target)
+          scrollView.reflectScrolledClipView(clip)
+        }
+      }
     }
 
     private func checkTop() {
@@ -331,6 +391,7 @@ struct TranscriptTable: NSViewRepresentable {
       lastOrigin = clip.bounds.origin
       following = atBottom
       Debug.trace("scroll y \(Int(clip.bounds.minY)) height \(Int(table.frame.height)) following \(following)")
+      refreshRail()
       checkTop()
     }
 
@@ -340,6 +401,8 @@ struct TranscriptTable: NSViewRepresentable {
       let anchor = following ? nil : topAnchor()
       updateLane()
       if following { scrollToBottom() } else if let anchor { restore(anchor) }
+      rail.frame.size.height = scrollView.bounds.height
+      refreshRail()
       checkTop()
     }
 

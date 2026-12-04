@@ -143,7 +143,19 @@ enum Debug {
 
   @MainActor private static func send(kind: String, value: String) {
     guard let window = NSApplication.shared.windows.first(where: \.isVisible), let view = window.contentView else { return }
-    if kind == "menu" {
+    if kind == "move" {
+      // Tracking areas only see the real cursor, so the view under the point gets the move directly.
+      let xy = value.split(separator: ",").compactMap { Double($0) }
+      guard xy.count == 2 else { return }
+      let point = view.convert(CGPoint(x: xy[0], y: view.isFlipped ? xy[1] : view.bounds.height - xy[1]), to: nil)
+      if let event = NSEvent.mouseEvent(
+        with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0),
+        let target = view.hitTest(view.superview?.convert(point, from: nil) ?? point)
+      {
+        target.mouseMoved(with: event)
+      }
+    } else if kind == "menu" {
       // `menu:View` logs the menu's items with their key equivalents.
       for item in NSApp.mainMenu?.items.first(where: { $0.title == value })?.submenu?.items ?? [] where !item.isSeparatorItem {
         let flags = item.keyEquivalentModifierMask

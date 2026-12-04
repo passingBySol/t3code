@@ -427,6 +427,31 @@ if arguments.first == "keybindings", arguments.count == 2 {
   exit(0)
 }
 
+// `t3-parity chat-canvas <cases.json>` lays out each case, for harness/check-chat-canvas.ts.
+if arguments.first == "chat-canvas", arguments.count == 2 {
+  let cases = try JSON.parse(Data(contentsOf: URL(fileURLWithPath: arguments[1]))).array ?? []
+  let results = cases.map { input -> JSON in
+    let number = { (key: String) in input[key]?.number ?? 0 }
+    let card = ChatCanvasLayout.detailsCard(
+      containerWidth: number("width"), containerHeight: number("height"), padding: number("padding"),
+      minChatWidth: number("minChatWidth"))
+    let chat = ChatCanvasLayout.chat(
+      containerWidth: number("width"), padding: number("padding"), maxChatWidth: number("maxChatWidth"),
+      detailsCard: input["detailsOpen"]?.bool == true
+        ? card.map { .init(left: $0.x, right: $0.x + $0.width, bottom: $0.y + $0.height) } : nil)
+    return [
+      "card": card.map { ["x": .number($0.x), "width": .number($0.width), "y": .number($0.y), "height": .number($0.height)] }
+        ?? .null,
+      "chat": [
+        "left": .number(chat.left), "width": .number(chat.width), "insetStart": .number(chat.insetStart),
+        "insetEnd": .number(chat.insetEnd),
+      ],
+    ]
+  }
+  print(JSON.array(results).serialized())
+  exit(0)
+}
+
 // `t3-parity commands` prints every sidebar action command, for schema checks.
 if arguments.first == "commands" {
   let actions: [ThreadAction] = [
