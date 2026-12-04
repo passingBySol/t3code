@@ -8,13 +8,13 @@ import T3Core
 struct ChatCanvasMetrics: Equatable {
   var detailsOpen: Bool
   var height: CGFloat
-  /// The window width, for the `sm:` breakpoint that picks the lane padding.
-  var viewportWidth: CGFloat
   /// `--chat-content-max-width` in CSS pixels; `.infinity` for full width.
   var maxContentWidth: CGFloat
   var zoom: CGFloat
 
-  private var padding: Double { ChatCanvasLayout.padding(viewportWidth: viewportWidth / zoom) }
+  /// The web's `sm:ps-12`, kept below its 640px breakpoint too: the prompt
+  /// rail is always shown here and sits in this gutter, clear of the text.
+  private let padding = 48.0
 
   private func placement(width: CGFloat) -> ChatCanvasLayout.DetailsCardPlacement? {
     ChatCanvasLayout.detailsCard(containerWidth: width / zoom, containerHeight: height / zoom, padding: padding)

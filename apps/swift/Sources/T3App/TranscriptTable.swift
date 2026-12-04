@@ -184,8 +184,7 @@ struct TranscriptTable: NSViewRepresentable {
       let (viewport, content) = (scrollView.bounds.width / zoom, lane.width / zoom)
       rail.update(
         items: prompts, rows: railRows,
-        hitStripWidth: PromptRail.hitStripWidth(viewportWidth: viewport, contentWidth: content),
-        persistent: PromptRail.hasPersistentGutter(viewportWidth: viewport, contentWidth: content), zoom: zoom)
+        hitStripWidth: PromptRail.hitStripWidth(viewportWidth: viewport, contentWidth: content), zoom: zoom)
       refreshRail()
     }
 

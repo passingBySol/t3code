@@ -10,8 +10,6 @@ public enum ChatCanvasLayout {
   public static let detailsCardClearance = 32.0
   public static let detailsCardGap = 12.0
   public static let detailsCardWidth = 280.0
-  /// `ps-3 sm:ps-12` on the width probe and `.chat-composer-lane`.
-  public static func padding(viewportWidth: Double) -> Double { viewportWidth >= 640 ? 48 : 12 }
   /// `min-w-[40rem]` on the width probe.
   public static let minChatWidth = 640.0
 

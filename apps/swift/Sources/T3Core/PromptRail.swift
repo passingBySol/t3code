@@ -6,7 +6,6 @@ import Foundation
 public enum PromptRail {
   public static let itemSpacing = 8.0
   public static let minItems = 2
-  static let persistentGutter = 48.0
   static let hitStripLeft = 12.0
   static let hitStripMaxWidth = 40.0
   static let navigationReach = 14.0
@@ -46,11 +45,6 @@ public enum PromptRail {
   static func sideGutter(viewportWidth: Double, contentWidth: Double) -> Double {
     guard viewportWidth.isFinite, viewportWidth > 0, contentWidth.isFinite else { return 0 }
     return max(0, (viewportWidth - min(viewportWidth, contentWidth)) / 2)
-  }
-
-  /// Wide enough margins keep the rail visible; otherwise it shows on hover.
-  public static func hasPersistentGutter(viewportWidth: Double, contentWidth: Double) -> Bool {
-    sideGutter(viewportWidth: viewportWidth, contentWidth: contentWidth) >= persistentGutter
   }
 
   public static func hitStripWidth(viewportWidth: Double, contentWidth: Double) -> Double {

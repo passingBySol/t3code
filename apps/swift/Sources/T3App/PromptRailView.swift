@@ -3,7 +3,8 @@ import SwiftUI
 import T3Core
 
 /// The timeline minimap (MessagesTimeline.tsx `TimelineMinimap`): one tick per
-/// prompt at the transcript's left edge. Ticks of prompts in view are bright;
+/// prompt at the transcript's left edge, always shown (the web hides it in
+/// gutters under 48px; the lane here always leaves that gutter). Ticks of prompts in view are bright;
 /// hovering fans the ticks out around the pointer and shows the prompt with a
 /// preview of its reply; a click jumps there. Wheel events fall through to
 /// the transcript, which is this view's superview.
@@ -45,14 +46,13 @@ import T3Core
 
   // MARK: Inputs
 
-  func update(items: [Item], rows: [Int], hitStripWidth: Double, persistent: Bool, zoom: CGFloat) {
+  func update(items: [Item], rows: [Int], hitStripWidth: Double, zoom: CGFloat) {
     let countChanged = items.count != self.items.count
     if countChanged || hitStripWidth != self.hitStripWidth || zoom != self.zoom { window?.invalidateCursorRects(for: self) }
     self.items = items
     self.rows = rows
     self.hitStripWidth = hitStripWidth
     self.zoom = zoom
-    if state.persistent != persistent { state.persistent = persistent }
     if state.zoom != zoom { state.zoom = zoom }
     let navigation = PromptRail.navigationInteractive(hitStripWidth: hitStripWidth)
     if state.navigationInteractive != navigation { state.navigationInteractive = navigation }
@@ -154,21 +154,14 @@ import T3Core
     let navigation = (navigationRect(previous: true).contains(point), navigationRect(previous: false).contains(point))
     if state.hoveredNavigation != navigation { state.hoveredNavigation = navigation }
     // Over the card the preview stays put, so it can be read.
-    if state.cardFrame.contains(point) { return setHovering(true) }
-    let inStrip = stripRect.contains(point)
-    setHovering(inStrip || navigation.0 || navigation.1)
-    if inStrip { setActive(pointerIndex(point)) } else if window?.firstResponder !== self { setActive(nil) }
-  }
-
-  private func setHovering(_ hovering: Bool) {
-    if state.hovering != hovering { state.hovering = hovering }
+    if state.cardFrame.contains(point) { return }
+    if stripRect.contains(point) { setActive(pointerIndex(point)) } else if window?.firstResponder !== self { setActive(nil) }
   }
 
   override func mouseMoved(with event: NSEvent) { track(event) }
   override func mouseEntered(with event: NSEvent) { track(event) }
 
   override func mouseExited(with event: NSEvent) {
-    setHovering(false)
     state.hoveredNavigation = (false, false)
     if window?.firstResponder !== self { setActive(nil) }
   }
@@ -243,8 +236,6 @@ import T3Core
   var current: Int?
   var inView: ClosedRange<Int>?
   var preview: Preview?
-  var persistent = false
-  var hovering = false
   var focused = false
   var navigationInteractive = false
   var hoveredNavigation = (false, false)
@@ -283,8 +274,6 @@ private struct PromptRailContent: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .coordinateSpace(name: Self.space)
-    .opacity(state.persistent || state.hovering || state.focused ? 1 : 0)
-    .animation(.easeInOut(duration: 0.15), value: state.persistent || state.hovering || state.focused)
     .allowsHitTesting(false)
   }
 

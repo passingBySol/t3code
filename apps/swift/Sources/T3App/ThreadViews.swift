@@ -29,8 +29,6 @@ struct ThreadView: View {
   /// Folded turns the reader opened. Closed folds never build their rows.
   @State private var expanded: Set<String> = []
   @State private var canvasSize = CGSize.zero
-  /// The canvas's trailing edge in the window: the window width, for the lane's breakpoint.
-  @State private var viewportWidth: CGFloat = 0
   /// The details card as a popover, when the canvas is too narrow for it inline.
   @State private var showingDetailsPopover = false
   /// The one transcript row whose text is selectable: the last one hovered.
@@ -92,7 +90,7 @@ struct ThreadView: View {
   /// web, and the lane moves left of it; see `ChatCanvasMetrics`.
   private var canvas: ChatCanvasMetrics {
     ChatCanvasMetrics(
-      detailsOpen: showingDetails, height: canvasSize.height, viewportWidth: viewportWidth,
+      detailsOpen: showingDetails, height: canvasSize.height,
       maxContentWidth: ThemeStore.shared.chatContentMaxWidth, zoom: Zoom.shared.factor)
   }
 
@@ -192,10 +190,7 @@ struct ThreadView: View {
           onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } })
         .padding(onLane(16))
       }
-      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-        canvasSize = frame.size
-        viewportWidth = frame.maxX
-      }
+      .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
       // The web docks the terminal drawer under the composer, full width.
       if let shell {
         Divider()
