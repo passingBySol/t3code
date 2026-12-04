@@ -73,6 +73,17 @@ enum Debug {
         queue += view.subviews
       }
       for (name, count) in counts.sorted(by: { $0.value > $1.value }).prefix(25) { trace("census \(count) \(name)") }
+      // The split view's columns and the first levels under each, with frames.
+      func dump(_ view: NSView, _ depth: Int) {
+        trace("frame \(String(repeating: "  ", count: depth))\(type(of: view)) \(view.frame) bounds \(view.bounds.origin)")
+        if depth < 4 { view.subviews.forEach { dump($0, depth + 1) } }
+      }
+      var splits = NSApplication.shared.windows.compactMap(\.contentView)
+      while let view = splits.first {
+        splits.removeFirst()
+        if let split = view as? NSSplitView { split.arrangedSubviews.forEach { dump($0, 0) }; break }
+        splits += view.subviews
+      }
     }
   }
 
@@ -98,7 +109,9 @@ enum Debug {
   /// `T3_ZOOM_AFTER=N` sends the View menu's ⌘= after N seconds (`T3_ZOOM_KEY` picks another key, e.g. `-` or `0`).
   @MainActor static func scheduleZoom() {
     guard let delay = Double(environment["T3_ZOOM_AFTER"] ?? "") else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+    // `T3_ZOOM_COUNT` repeats the key half a second apart, like a user stepping.
+    for step in 0..<(Int(environment["T3_ZOOM_COUNT"] ?? "") ?? 1) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay + Double(step) * 0.5) {
       let key = environment["T3_ZOOM_KEY"] ?? "="
       guard let event = NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
@@ -106,6 +119,7 @@ enum Debug {
         characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)
       else { return }
       trace("zoom key \(key) handled \(NSApplication.shared.mainMenu?.performKeyEquivalent(with: event) == true) factor \(Zoom.shared.factor)")
+    }
     }
   }
 

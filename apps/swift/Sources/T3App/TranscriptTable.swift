@@ -48,6 +48,13 @@ struct TranscriptTable: NSViewRepresentable {
   func makeNSView(context: Context) -> NSScrollView { context.coordinator.scrollView }
   func updateNSView(_ view: NSScrollView, context: Context) { context.coordinator.update(self) }
 
+  /// Takes whatever SwiftUI offers. Asking AppKit instead returns the table's
+  /// current width, which the column copies from the clip view, so the
+  /// minimum only ever grew and zooming in pushed the window past its edges.
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+    CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+  }
+
   @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let scrollView = NSScrollView()
     private let table = TranscriptTableView()

@@ -66,11 +66,19 @@ struct ComposerView: View {
       }
       HStack(spacing: Zoom.px(8)) {
         if let settings {
-          ComposerControls(
+          let controls = ComposerControls(
             settings: settings, providers: providers, onModelSelection: onModelSelection,
             onRuntimeMode: onRuntimeMode, onInteractionMode: onInteractionMode
           )
           .equatable()
+          // Fixed-size pills would set the window's minimum width; when they
+          // don't fit (narrow window, high zoom) they drop to icons, then clip.
+          ViewThatFits(in: .horizontal) {
+            controls
+            controls.environment(\.compactComposerPills, true)
+          }
+          .frame(minWidth: 0, alignment: .leading)
+          .clipped()
         }
         Spacer(minLength: 0)
         Button { pickImages() } label: {
@@ -525,14 +533,19 @@ private struct ComposerControls: View, @MainActor Equatable {
   }
 }
 
+extension EnvironmentValues {
+  @Entry var compactComposerPills = false
+}
+
 private struct PillLabel<Icon: View>: View {
   let title: String
   @ViewBuilder let icon: Icon
+  @Environment(\.compactComposerPills) private var compact
 
   var body: some View {
     HStack(spacing: Zoom.px(6)) {
       icon.font(.scaled(13)).frame(width: Zoom.px(16), height: Zoom.px(16))
-      Text(title).lineLimit(1)
+      if !compact { Text(title).lineLimit(1) }
       Image(systemName: "chevron.down").font(.scaled(9, weight: .semibold)).foregroundStyle(Theme.mutedForeground)
     }
   }
