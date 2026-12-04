@@ -1,5 +1,7 @@
 import AppKit
 import CryptoKit
+import Observation
+import Synchronization
 import T3Core
 import T3Net
 
@@ -32,7 +34,7 @@ struct SshError: Error, CustomStringConvertible {
   let description: String
 }
 
-@MainActor
+@MainActor @Observable
 final class SshEnvironments {
   static let shared = SshEnvironments()
 
@@ -42,10 +44,17 @@ final class SshEnvironments {
     var version: String
   }
 
-  private var tunnels: [Int: Process] = [:]
-  private var secrets: [String: String] = [:]
+  @ObservationIgnored private var tunnels: [Int: Process] = [:]
+  @ObservationIgnored private var secrets: [String: String] = [:]
+  /// Reconnect loops by local port; forgetting or quitting cancels them.
+  @ObservationIgnored private var reconnects: [Int: Task<Void, Never>] = [:]
   /// Status per saved environment, by local port, for the Servers list.
   private(set) var status: [Int: String] = [:]
+
+  func status(for base: URL) -> String? {
+    guard let port = base.port, let message = status[port], isTunnel(base) else { return nil }
+    return message
+  }
 
   private var saved: [Saved] {
     get {
@@ -85,6 +94,7 @@ final class SshEnvironments {
     if let port { target.port = port }
     let remotePort = try await launchRemote(target, version: version)
     let localPort = saved.first { $0.target == target }?.localPort ?? Self.freePort()
+    reconnects.removeValue(forKey: localPort)?.cancel()
     try await startTunnel(target, localPort: localPort, remotePort: remotePort)
     let output = try await withAuth(target) { auth in
       try await self.ssh(target, remote: ["sh", "-s"], stdin: Self.pairingScript(target, version: version), timeout: 900, auth: auth)
@@ -95,21 +105,45 @@ final class SshEnvironments {
     var list = saved.filter { $0.target != target && $0.localPort != localPort }
     list.append(Saved(target: target, localPort: localPort, version: version))
     saved = list
+    status[localPort] = nil
     return "http://127.0.0.1:\(localPort)/pair#token=\(credential)"
   }
 
   /// Brings saved tunnels back at launch; their servers reconnect on their own.
   func restoreAll() {
     for entry in saved where tunnels[entry.localPort] == nil {
-      status[entry.localPort] = "Connecting over SSH…"
-      Task {
+      reconnect(entry.localPort, after: .zero)
+    }
+  }
+
+  /// Retries the tunnel with backoff (up to 5 minutes apart) until it is up,
+  /// the environment is forgotten, or the user cancels a password prompt.
+  private func reconnect(_ localPort: Int, after firstDelay: Duration) {
+    guard reconnects[localPort] == nil else { return }
+    reconnects[localPort] = Task {
+      // Whoever cancels a loop also removes it, possibly for a newer one.
+      defer { if !Task.isCancelled { reconnects[localPort] = nil } }
+      var delay = firstDelay
+      var attempt = 0
+      while true {
+        try? await Task.sleep(for: delay)
+        guard !Task.isCancelled, let entry = saved.first(where: { $0.localPort == localPort }) else { return }
+        attempt += 1
+        status[localPort] = attempt == 1 ? "Connecting over SSH…" : "Reconnecting over SSH (attempt \(attempt))…"
         do {
           let remotePort = try await launchRemote(entry.target, version: entry.version)
-          try await startTunnel(entry.target, localPort: entry.localPort, remotePort: remotePort)
-          status[entry.localPort] = nil
+          guard !Task.isCancelled else { return }
+          try await startTunnel(entry.target, localPort: localPort, remotePort: remotePort)
+          status[localPort] = nil
+          return
+        } catch let error as SshError where error.description.hasPrefix("SSH authentication cancelled") {
+          status[localPort] = error.description
+          return
         } catch {
-          status[entry.localPort] = "\(error)"
+          guard !Task.isCancelled else { return }
+          status[localPort] = "\(error)"
         }
+        delay = .seconds(min(1 << min(attempt, 9), 300))
       }
     }
   }
@@ -117,7 +151,9 @@ final class SshEnvironments {
   /// Closes the tunnel and stops a server this app started on the host.
   func forget(_ base: URL) async {
     guard let port = base.port, let entry = saved.first(where: { $0.localPort == port }) else { return }
+    reconnects.removeValue(forKey: port)?.cancel()
     tunnels.removeValue(forKey: port)?.terminate()
+    status[port] = nil
     saved = saved.filter { $0.localPort != port }
     _ = try? await withAuth(entry.target) { auth in
       try await self.ssh(entry.target, remote: ["sh", "-s"], stdin: Self.stopScript(entry.target), timeout: 60, auth: auth)
@@ -126,8 +162,11 @@ final class SshEnvironments {
 
   /// Leaves remote servers running, as the desktop app does on quit.
   func stopAll() {
-    tunnels.values.forEach { $0.terminate() }
+    reconnects.values.forEach { $0.cancel() }
+    reconnects = [:]
+    let closing = tunnels.values
     tunnels = [:]
+    closing.forEach { $0.terminate() }
   }
 
   private func resolve(_ alias: String) async throws -> SshTarget {
@@ -172,33 +211,50 @@ final class SshEnvironments {
       ]
     process.environment = ProcessInfo.processInfo.environment.merging(
       try Self.authEnvironment(secrets[target.connectionKey])) { $1 }
+    // ssh writes to stderr for the tunnel's whole life; an undrained pipe fills and stalls it.
     let stderr = Pipe()
+    let tail = OutputTail()
+    stderr.fileHandleForReading.readabilityHandler = { handle in
+      let chunk = handle.availableData
+      if chunk.isEmpty { handle.readabilityHandler = nil } else { tail.append(chunk) }
+    }
     process.standardError = stderr
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = FileHandle.nullDevice
-    process.terminationHandler = { [weak self] _ in
-      Task { @MainActor in
-        guard let self, self.tunnels[localPort] === process else { return }
-        self.tunnels[localPort] = nil
-        self.status[localPort] = "SSH tunnel closed."
-      }
-    }
     try process.run()
     tunnels[localPort] = process
     // Readiness: any HTTP answer through the tunnel, for up to 20 s.
     let url = URL(string: "http://127.0.0.1:\(localPort)/")!
     for _ in 0..<40 {
       if !process.isRunning {
-        let message = String(decoding: stderr.fileHandleForReading.availableData, as: UTF8.self)
+        if tunnels[localPort] === process { tunnels[localPort] = nil }
+        let message = tail.text
         throw SshError(description: message.isEmpty ? "SSH tunnel exited unexpectedly." : message)
       }
       var request = URLRequest(url: url)
       request.timeoutInterval = 1
-      if let (_, response) = try? await URLSession.shared.data(for: request), response is HTTPURLResponse { return }
+      if let (_, response) = try? await URLSession.shared.data(for: request), response is HTTPURLResponse {
+        // Only a tunnel that came up reconnects; a failed start is reported by the throw above.
+        process.terminationHandler = { [weak self] _ in
+          Task { @MainActor in self?.tunnelExited(process, localPort: localPort, tail: tail) }
+        }
+        if !process.isRunning { tunnelExited(process, localPort: localPort, tail: tail) }
+        return
+      }
       try await Task.sleep(for: .milliseconds(500))
     }
+    if tunnels[localPort] === process { tunnels[localPort] = nil }
     process.terminate()
     throw SshError(description: "Timed out waiting for the server through the SSH tunnel.")
+  }
+
+  /// A tunnel this app did not close (forget and quit drop it from `tunnels` first).
+  private func tunnelExited(_ process: Process, localPort: Int, tail: OutputTail) {
+    guard tunnels[localPort] === process else { return }
+    tunnels[localPort] = nil
+    let reason = tail.text.split(whereSeparator: \.isNewline).last.map(String.init) ?? "SSH tunnel closed."
+    status[localPort] = "\(reason) Reconnecting…"
+    reconnect(localPort, after: .seconds(1))
   }
 
   // MARK: Auth (runWithSshAuth in tunnel.ts)
@@ -365,8 +421,11 @@ final class SshEnvironments {
     return await withTaskCancellationHandler {
       await withCheckedContinuation { done in
         DispatchQueue.global().async {
-          if let stdin { input.fileHandleForWriting.write(Data(stdin.utf8)) }
-          try? input.fileHandleForWriting.close()
+          // A host that closes stdin early must fail the write with EPIPE, not kill the app with SIGPIPE.
+          let writer = input.fileHandleForWriting
+          _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+          if let stdin { try? writer.write(contentsOf: Data(stdin.utf8)) }
+          try? writer.close()
           // Both pipes drain at once, or a full stderr buffer would stall ssh.
           let errorData = OutputBox()
           let errorRead = DispatchGroup()
@@ -389,4 +448,21 @@ final class SshEnvironments {
 /// Written by one reader thread, read after it signals completion.
 private final class OutputBox: @unchecked Sendable {
   var data = Data()
+}
+
+/// The last few KB of a long-lived process's output.
+private final class OutputTail: Sendable {
+  private static let limit = 4096
+  private let data = Mutex(Data())
+
+  func append(_ chunk: Data) {
+    data.withLock {
+      $0.append(chunk)
+      if $0.count > Self.limit { $0 = Data($0.suffix(Self.limit)) }
+    }
+  }
+
+  var text: String {
+    String(decoding: data.withLock { $0 }, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
 }

@@ -88,9 +88,11 @@ struct SidebarSearchHeader: View {
         Image(systemName: "magnifyingglass")
           .font(.scaled(14))
           .foregroundStyle(Theme.mutedForeground.opacity(0.6))
+          .accessibilityHidden(true)
         // A plain field ignores a styled prompt on macOS, so the muted placeholder is an overlay.
         TextField("", text: $query)
           .textFieldStyle(.plain)
+          .accessibilityLabel("Search threads")
           .font(.scaled(13, weight: .medium))
           .onKeyPress(.downArrow) {
             arrow(1)
@@ -120,6 +122,7 @@ struct SidebarSearchHeader: View {
           .buttonStyle(.plain)
           .foregroundStyle(Theme.mutedForeground)
           .help("Clear search")
+          .accessibilityLabel("Clear search")
         }
       }
       .padding(.horizontal, Zoom.px(8))
@@ -194,18 +197,17 @@ struct SidebarView: View {
   var body: some View {
     let colors = ProjectTint.decode(projectColors)
     let collapsed = Set(collapsedProjects.split(separator: "\n").map(String.init))
+    let shown = state.sidebar.compactMap(filtered)
     ScrollViewReader { proxy in
       ScrollView {
         // One shared minute tick for every relative time; rows only repaint when their label changes.
         TimelineView(.everyMinute) { context in
           LazyVStack(alignment: .leading, spacing: Zoom.px(6)) {
             if state.environments.count > 1 { servers }
-            ForEach(state.sidebar) { section in
-              if let shown = filtered(section) {
-                group(shown, now: context.date, color: colors[section.id], expanded: !collapsed.contains(section.id))
-              }
+            ForEach(shown) { section in
+              group(section, now: context.date, color: colors[section.id], expanded: !collapsed.contains(section.id))
             }
-            if !query.isEmpty, !state.sidebar.contains(where: { filtered($0) != nil }) {
+            if !query.isEmpty, shown.isEmpty {
               Text("No threads found").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
                 .padding(.horizontal, Zoom.px(10)).frame(height: Zoom.px(32))
             }
@@ -315,23 +317,31 @@ struct SidebarView: View {
       Text("Servers").font(.scaled(12, weight: .medium)).foregroundStyle(Theme.mutedForeground.opacity(0.6))
         .padding(.horizontal, Zoom.px(8)).frame(height: Zoom.px(28))
       ForEach(state.environments, id: \.key) { environment in
-        HStack(spacing: Zoom.px(6)) {
-          Image(systemName: "server.rack").foregroundStyle(Theme.mutedForeground)
-          Text(state.label(environment)).lineLimit(1)
-            .fontWeight(environment.key == state.current?.key ? .semibold : .regular)
-          Spacer(minLength: 0)
-          switch environment.phase {
-          case .live: Circle().fill(Theme.success).frame(width: Zoom.px(6), height: Zoom.px(6))
-          case .failed: Circle().fill(Theme.error).frame(width: Zoom.px(6), height: Zoom.px(6))
-          default: ProgressView().controlSize(.mini)
+        let tunnel = SshEnvironments.shared.status(for: environment.server.httpBase)
+        Button { state.selectedKey = environment.key } label: {
+          HStack(spacing: Zoom.px(6)) {
+            Image(systemName: "server.rack").foregroundStyle(Theme.mutedForeground).accessibilityHidden(true)
+            Text(state.label(environment)).lineLimit(1)
+              .fontWeight(environment.key == state.current?.key ? .semibold : .regular)
+            Spacer(minLength: 0)
+            if let tunnel {
+              Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.warning).accessibilityLabel(tunnel)
+            }
+            switch environment.phase {
+            case .live: Circle().fill(Theme.success).frame(width: Zoom.px(6), height: Zoom.px(6)).accessibilityLabel("Connected")
+            case .failed: Circle().fill(Theme.error).frame(width: Zoom.px(6), height: Zoom.px(6)).accessibilityLabel("Failed")
+            default: ProgressView().controlSize(.mini).accessibilityLabel("Connecting")
+            }
           }
+          .font(Theme.Text.xs)
+          .padding(.horizontal, Zoom.px(10))
+          .frame(height: Zoom.px(28))
+          .contentShape(Rectangle())
+          .accessibilityElement(children: .combine)
         }
-        .font(Theme.Text.xs)
-        .padding(.horizontal, Zoom.px(10))
-        .frame(height: Zoom.px(28))
-        .contentShape(Rectangle())
-        .onTapGesture { state.selectedKey = environment.key }
-        .help("New projects and the footer act on the selected server")
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(environment.key == state.current?.key ? .isSelected : [])
+        .help(tunnel ?? "New projects and the footer act on the selected server")
         .contextMenu {
           Button("Remove server", role: .destructive) { state.remove(environment) }
         }
@@ -403,16 +413,19 @@ struct SidebarView: View {
   private func row(_ thread: ThreadRow, _ shelf: Shelf, now: Date, section: ProjectSection, siblings: [ThreadRow]?)
     -> some View
   {
-    ThreadRowView(
-      thread: thread, time: RowTime.label(shelf == .settled ? thread.settledAt : thread.activityAt, now: now),
-      shelf: shelf, active: thread.id == state.selectionTag
-    )
-    .equatable()
-    .id(thread.id)
-    .onTapGesture {
+    Button {
       state.select(tag: thread.id)
       focused = true
+    } label: {
+      ThreadRowView(
+        thread: thread, time: RowTime.label(shelf == .settled ? thread.settledAt : thread.activityAt, now: now),
+        shelf: shelf, active: thread.id == state.selectionTag
+      )
+      .equatable()
     }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(thread.id == state.selectionTag ? .isSelected : [])
+    .id(thread.id)
     .overlay(alignment: .top) {
       if dropTarget == thread.id { Rectangle().fill(Theme.primary).frame(height: 2) }
     }
@@ -495,7 +508,7 @@ struct SidebarView: View {
   /// The section with only threads whose title matches the query, or nil when none do.
   private func filtered(_ section: ProjectSection) -> ProjectSection? {
     guard !query.isEmpty else { return section }
-    let keep = { (rows: [ThreadRow]) in rows.filter { $0.title.localizedCaseInsensitiveContains(query) } }
+    let keep = { (rows: [ThreadRow]) in rows.filter { $0.title.localizedStandardContains(query) } }
     let shown = ProjectSection(
       id: section.id, title: section.title, representative: section.representative, members: section.members,
       otherEnvironments: section.otherEnvironments, pinned: keep(section.pinned), working: keep(section.working),
@@ -772,9 +785,10 @@ struct ThreadRowView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
       if shelf == .pinned {
         Image(systemName: "pin").font(.scaled(10)).foregroundStyle(Theme.mutedForeground.opacity(0.65))
+          .accessibilityLabel("Pinned")
       }
       if shelf == .snoozed {
-        Image(systemName: "moon.zzz").font(.scaled(10)).foregroundStyle(Theme.info)
+        Image(systemName: "moon.zzz").font(.scaled(10)).foregroundStyle(Theme.info).accessibilityLabel("Snoozed")
       }
       if thread.subagents > 0 {
         Label("\(thread.subagents)", systemImage: "arrow.triangle.branch").labelStyle(.titleAndIcon)
@@ -807,15 +821,17 @@ struct ThreadRowView: View, Equatable {
       }
     }
     .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
     .onHover { hovered = $0 }
   }
 
   @ViewBuilder private var leading: some View {
     if let glyph = RowStatus.glyph(thread) {
       Image(systemName: glyph.icon).font(.scaled(12, weight: .medium)).foregroundStyle(glyph.color)
-        .frame(width: Zoom.px(14), height: Zoom.px(14)).help(glyph.label)
+        .frame(width: Zoom.px(14), height: Zoom.px(14)).help(glyph.label).accessibilityLabel(glyph.label)
     } else {
       Circle().fill(Theme.mutedForeground.opacity(0.35)).frame(width: Zoom.px(4), height: Zoom.px(4)).frame(width: Zoom.px(14), height: Zoom.px(14))
+        .accessibilityHidden(true)
     }
   }
 
