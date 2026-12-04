@@ -919,13 +919,17 @@ private struct ProviderEnvironmentEditor: View {
     .onChange(of: environment) { load() }
   }
 
-  /// Server state wins; rows still waiting for a name stay.
+  /// Server state wins; rows still waiting for a name stay. A row keeps its id
+  /// by name, so a save does not rebuild the field being edited.
   private func load() {
-    rows = environment.map {
-      Variable(
-        name: $0["name"]?.string ?? "", value: $0["value"]?.string ?? "", sensitive: $0["sensitive"]?.bool ?? true,
-        redacted: $0["valueRedacted"]?.bool)
-    } + rows.filter { $0.name.isEmpty }
+    let previous = rows
+    rows = environment.map { item in
+      let name = item["name"]?.string ?? ""
+      return Variable(
+        id: previous.first { !name.isEmpty && $0.name == name }?.id ?? UUID(),
+        name: name, value: item["value"]?.string ?? "", sensitive: item["sensitive"]?.bool ?? true,
+        redacted: item["valueRedacted"]?.bool)
+    } + previous.filter { $0.name.isEmpty }
   }
 
   /// Publishes only when every named row is valid; blank rows wait for a name.
@@ -948,6 +952,7 @@ struct ProviderModelsSection: View {
   let instanceId: String
   let driver: String
   @State private var newModel = ""
+  @FocusState private var addingModel: Bool
 
   var body: some View {
     let provider = model.config["providers"]?.array?.first { $0["instanceId"]?.string == instanceId } ?? .null
@@ -987,7 +992,17 @@ struct ProviderModelsSection: View {
     // Antigravity has no custom models (ProviderInstanceCard.tsx).
     if driver != "antigravity" {
       HStack(spacing: 6) {
-        SettingsTextField(value: newModel, placeholder: "Custom model slug", width: nil, mono: true) { newModel = $0 }
+        // Bound directly, unlike SettingsTextField, so Add enables while typing.
+        TextField("", text: $newModel, prompt: Text("Custom model slug"))
+          .textFieldStyle(.plain)
+          .font(Theme.Text.mono)
+          .focused($addingModel)
+          .onSubmit(addCustom)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(Theme.background, in: RoundedRectangle(cornerRadius: 8))
+          .overlay(
+            RoundedRectangle(cornerRadius: 8).strokeBorder(addingModel ? Theme.primary.opacity(0.6) : Theme.input, lineWidth: 1))
         Button("Add", action: addCustom).controlSize(.small).disabled(newModel.trimmingCharacters(in: .whitespaces).isEmpty)
       }
       .padding(.horizontal, 16)
@@ -996,6 +1011,7 @@ struct ProviderModelsSection: View {
   }
 
   private func addCustom() {
+    guard !newModel.trimmingCharacters(in: .whitespaces).isEmpty else { return }
     let instance = model.serverSettings["providerInstances"]?[instanceId] ?? ["driver": .string(driver)]
     save(SettingsPatch.customModels(instance: instance, instanceId: instanceId, add: newModel))
     newModel = ""

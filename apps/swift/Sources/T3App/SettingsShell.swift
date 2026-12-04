@@ -84,6 +84,7 @@ struct SettingsSidebar: View {
   @State private var hovered = false
   @FocusState private var searching: Bool
   @State private var slashMonitor: Any?
+  @State private var windowAnchor = WindowAnchor()
 
   private var pages: [SettingsPage] {
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -95,8 +96,10 @@ struct SettingsSidebar: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(Theme.mutedForeground.opacity(0.8))
+          .accessibilityHidden(true)
         TextField("", text: $query)
           .textFieldStyle(.plain)
+          .accessibilityLabel("Search settings")
           .font(.system(size: 13, weight: .medium))
           .focused($searching)
           .overlay(alignment: .leading) {
@@ -114,6 +117,7 @@ struct SettingsSidebar: View {
         } else {
           Button { query = "" } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
             .buttonStyle(.plain).foregroundStyle(Theme.mutedForeground).help("Clear settings search")
+            .accessibilityLabel("Clear settings search")
         }
       }
       .padding(.horizontal, 8)
@@ -136,6 +140,7 @@ struct SettingsSidebar: View {
     .padding(8)
     .background(Theme.sidebar)
     .navigationSplitViewColumnWidth(min: 220, ideal: 280)
+    .background(windowAnchor)
     .onAppear(perform: installSlashShortcut)
     .onDisappear {
       if let slashMonitor { NSEvent.removeMonitor(slashMonitor) }
@@ -153,8 +158,8 @@ struct SettingsSidebar: View {
     guard slashMonitor == nil else { return }
     slashMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
       let modifiers = event.modifierFlags.intersection([.command, .control, .option])
-      guard event.charactersIgnoringModifiers == "/", modifiers.isEmpty,
-        !(event.window?.firstResponder is NSText), event.window?.attachedSheet == nil
+      guard event.charactersIgnoringModifiers == "/", modifiers.isEmpty, let window = event.window,
+        window === windowAnchor.window, !(window.firstResponder is NSText), window.attachedSheet == nil
       else { return event }
       searching = true
       return nil
@@ -508,6 +513,8 @@ struct SettingsTextField: View {
   var multiline = false
   let commit: (String) async -> Void
   @State private var draft: String?
+  /// Return, then the blur that follows, would otherwise commit the same text twice.
+  @State private var committing = false
   @FocusState private var focused: Bool
 
   var body: some View {
@@ -525,6 +532,8 @@ struct SettingsTextField: View {
     .focused($focused)
     .onSubmit(save)
     .onChange(of: focused) { _, now in if !now { save() } }
+    // Leaving the page or closing the window keeps the edit, as blurring does.
+    .onDisappear(perform: save)
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
     .frame(width: width)
@@ -535,14 +544,16 @@ struct SettingsTextField: View {
   }
 
   private func save() {
-    guard let draft else { return }
+    guard let draft, !committing else { return }
     guard draft != value else {
       self.draft = nil
       return
     }
+    committing = true
     Task {
       await commit(draft)
       self.draft = nil
+      committing = false
     }
   }
 }
