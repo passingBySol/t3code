@@ -209,6 +209,72 @@ public enum SettingsPatch {
       providerInstance("remove", instanceId: "codex_personal"),
       projectProviderEnabled(current: ["p1": ["defaultThreadEnvMode": "worktree"]], projectIds: ["p1", "p2"], instanceId: "codex", enabled: false),
       projectProviderEnabled(current: ["p1": ["providerInstances": ["codex": ["enabled": false]]]], projectIds: ["p1"], instanceId: "codex", enabled: nil),
+    ] + providerSetupCatalog
+  }
+}
+
+// MARK: - Provider setup (accent colors, managed Codex, usage hubs)
+
+extension SettingsPatch {
+  /// providerInstanceDisplay.ts `normalizeProviderAccentColor`: `#rrggbb` only.
+  public static func normalizedAccentColor(_ value: String?) -> String? {
+    guard let trimmed = value.map(trimmed), trimmed.wholeMatch(of: /#[0-9a-fA-F]{6}/) != nil else { return nil }
+    return trimmed
+  }
+
+  /// An instance upsert with `accentColor` set, or removed when `hex` is not a color.
+  public static func accentColor(instance: JSON, instanceId: String, hex: String?) -> JSON {
+    providerInstance(
+      "upsert", instanceId: instanceId, instance: instance.setting("accentColor", normalizedAccentColor(hex).map(JSON.string)))
+  }
+
+  /// AddCodexAccountDialog.tsx: each ChatGPT account is its own managed Codex
+  /// instance. The id is routing identity; the name stays editable.
+  public static func managedCodexAccount(instanceId: String, name: String) -> JSON {
+    providerInstance("create", instanceId: instanceId, instance: [
+      "driver": "codex", "displayName": .string("ChatGPT - \(trimmed(name))"), "enabled": true,
+      "config": ["enabled": true, "setupMode": "managed"],
+    ])
+  }
+
+  /// AddUsageLimitSourceDialog.tsx `sourceIdFromUrl`: the host (with port),
+  /// dots and dashes kept, anything else folded to a dash.
+  public static func usageLimitSourceId(url: String) -> String {
+    var host = url
+    if let components = URLComponents(string: url), let name = components.host, !name.isEmpty {
+      host = name + (components.port.map { ":\($0)" } ?? "")
+    }
+    let slug = host.lowercased().replacing(/[^a-z0-9.-]+/, with: "-").trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    return "cliproxy-\(slug.isEmpty ? "hub" : slug)"
+  }
+
+  /// `usageLimitSources` patches merge per entry on the server; `null` removes one.
+  public static func usageLimitSource(url: String, managementKey: String, label: String) -> JSON {
+    var source: [String: JSON] = [
+      "kind": "cliproxy", "url": .string(trimmed(url)), "managementKey": .string(trimmed(managementKey)), "enabled": true,
+    ]
+    if !trimmed(label).isEmpty { source["label"] = .string(trimmed(label)) }
+    return set("usageLimitSources", [usageLimitSourceId(url: trimmed(url)): .object(source)])
+  }
+
+  public static func removeUsageLimitSource(_ id: String) -> JSON { set("usageLimitSources", [id: .null]) }
+
+  static var providerSetupCatalog: [JSON] {
+    let acp: JSON = ["driver": "acpRegistry", "enabled": true, "displayName": "Local ACP"]
+    return [
+      accentColor(instance: ["driver": "codex", "enabled": true], instanceId: "codex", hex: " #2563eb "),
+      accentColor(instance: ["driver": "codex", "accentColor": "#2563eb"], instanceId: "codex", hex: ""),
+      managedCodexAccount(instanceId: "codex_0d6f1b9e-5c1a-4b7e-9a51-1f6c3e2d4b8a", name: " Personal "),
+      providerInstance("create", instanceId: "acpRegistry_devin", instance: [
+        "driver": "acpRegistry", "enabled": true, "displayName": "Devin", "accentColor": "#10b981",
+        "config": ["agentId": "devin", "distribution": "auto", "registryIconUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/devin.svg"],
+      ]),
+      providerInstance("create", instanceId: "acpRegistry_local_acp", instance: acp.setting(
+        "config", ["source": "local", "commandPath": "dsh", "commandArgs": ["--profile", "acp"]])),
+      set("cursorKeychainUsageEnabled", true),
+      usageLimitSource(url: " https://hub.example.ts.net:8318 ", managementKey: "secret", label: ""),
+      usageLimitSource(url: "https://hub.example.ts.net", managementKey: "secret", label: "Team hub"),
+      removeUsageLimitSource("cliproxy-hub.example.ts.net-8318"),
     ]
   }
 }
