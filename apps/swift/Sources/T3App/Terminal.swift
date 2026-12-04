@@ -3,10 +3,11 @@ import SwiftUI
 import T3Core
 import T3Net
 
-/// A thread's shell (`terminal.attach` / `write` / `resize` / `clear` /
-/// `restart` / `close`), emulated by SwiftTerm so full-screen TUIs work.
+/// One shell (`terminal.attach` / `write` / `resize` / `clear` / `restart` /
+/// `close`), emulated by SwiftTerm so full-screen TUIs work.
 @MainActor @Observable
-final class TerminalModel {
+final class TerminalSession {
+  let id: String
   var status = "starting"
   var error: String?
 
@@ -16,11 +17,12 @@ final class TerminalModel {
   @ObservationIgnored var sink: ((String) -> Void)? {
     didSet { sink?(Self.reset + history) }
   }
-  @ObservationIgnored private let connection: RpcConnection
-  @ObservationIgnored private let threadId: String
-  @ObservationIgnored private let cwd: String
+  /// The shell exited; the drawer closes its pane, as the web does.
+  @ObservationIgnored var onExit: (() -> Void)?
+  @ObservationIgnored let connection: RpcConnection
+  @ObservationIgnored let threadId: String
+  @ObservationIgnored let cwd: String
   @ObservationIgnored private let worktreePath: String?
-  @ObservationIgnored let terminalId = "swift-default"
   @ObservationIgnored private var task: Task<Void, Never>?
   @ObservationIgnored private var size = (cols: 120, rows: 32)
   @ObservationIgnored private var scriptedInput = false
@@ -28,14 +30,15 @@ final class TerminalModel {
   static let reset = "\u{1b}c"
   static let historyLimit = 1_000_000
 
-  init(connection: RpcConnection, threadId: String, cwd: String, worktreePath: String?) {
+  init(id: String, connection: RpcConnection, threadId: String, cwd: String, worktreePath: String?) {
+    self.id = id
     self.connection = connection
     self.threadId = threadId
     self.cwd = cwd
     self.worktreePath = worktreePath
   }
 
-  private var session: [String: JSON] { ["threadId": .string(threadId), "terminalId": .string(terminalId)] }
+  private var session: [String: JSON] { ["threadId": .string(threadId), "terminalId": .string(id)] }
 
   private var launch: [String: JSON] {
     var input = session
@@ -57,7 +60,7 @@ final class TerminalModel {
           for event in events { self?.apply(event) }
         }
       } catch {
-        self?.error = "\(error)"
+        if !Task.isCancelled { self?.error = "\(error)" }
       }
     }
   }
@@ -70,7 +73,7 @@ final class TerminalModel {
       history = event["snapshot"]?["history"]?.string ?? ""
       sink?(Self.reset + history)
       status = event["snapshot"]?["status"]?.string ?? "running"
-      if let input = Debug.environment["T3_TERMINAL_INPUT"], !scriptedInput {
+      if let input = Debug.environment["T3_TERMINAL_INPUT"], !scriptedInput, id == "term-1" {
         scriptedInput = true
         Task { try? await Task.sleep(for: .seconds(1)); await write(input.replacingOccurrences(of: "\\r", with: "\r")) }
       }
@@ -83,10 +86,9 @@ final class TerminalModel {
       history = ""
       sink?(Self.reset)
     case "exited":
-      status = "exited (\(event["exitCode"]?.number.map { JSON.format($0) } ?? "signal"))"
+      status = "exited"
+      onExit?()
     case "closed": status = "closed"
-    case "activity":
-      status = event["hasRunningSubprocess"]?.bool == true ? "running \(event["label"]?.string ?? "")" : "idle"
     case "error": error = event["message"]?.string
     default: return
     }
@@ -112,9 +114,12 @@ final class TerminalModel {
 
   func restart() async { await call("terminal.restart", launch) }
 
+  /// `deleteHistory`, falling back to `exit` like `useThreadTerminalActions`.
   func close() async {
     stop()
-    await call("terminal.close", session)
+    var input = session
+    input["deleteHistory"] = true
+    do { _ = try await connection.call("terminal.close", payload: .object(input)) } catch { await write("exit\n") }
   }
 
   private func call(_ method: String, _ input: [String: JSON]) async {
@@ -127,75 +132,478 @@ final class TerminalModel {
   }
 }
 
-struct TerminalPanel: View {
-  let model: TerminalModel
-  let close: () -> Void
+/// A thread's terminal drawer: groups of up to four panes, side by side or
+/// stacked (apps/web/src/terminalUiStateStore.ts). Only the active group shows.
+/// The layout outlives the drawer being hidden; the shells live on the server.
+@MainActor @Observable
+final class TerminalModel {
+  struct Group: Equatable {
+    var id: String
+    var ids: [String]
+    var stacked = false
+  }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Label("Terminal", systemImage: "terminal").font(.caption.bold())
-        Text(model.status).font(.caption).foregroundStyle(.secondary)
-        Spacer()
-        Button("Clear") { Task { await model.clear() } }
-        Button("Restart") { Task { await model.restart() } }
-        Button { Task { await model.close(); close() } } label: { Image(systemName: "xmark") }.help("Close the shell")
-      }
-      .buttonStyle(.borderless)
-      .padding(.horizontal, 8).padding(.vertical, 4)
-      .background(.bar)
-      EmulatorView(model: model).frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-      if let error = model.error { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 8) }
+  struct Layout {
+    var groups: [Group] = []
+    var active: String?
+  }
+
+  static let maxPerGroup = 4
+  /// Per thread, while the app runs (the web persists it in localStorage).
+  private static var layouts: [String: Layout] = [:]
+
+  var groups: [Group] = []
+  var active: String?
+  var sessions: [String: TerminalSession] = [:]
+  /// `subscribeTerminalMetadata`: label and running state per terminal.
+  var summaries: [String: (label: String, running: Bool)] = [:]
+
+  @ObservationIgnored private let connection: RpcConnection
+  @ObservationIgnored let threadId: String
+  @ObservationIgnored let cwd: String
+  @ObservationIgnored private let worktreePath: String?
+  @ObservationIgnored private var metadata: Task<Void, Never>?
+  /// Every terminal id the server knows for this thread, so new ids never collide.
+  @ObservationIgnored private var serverIds: Set<String> = []
+
+  init(connection: RpcConnection, threadId: String, cwd: String, worktreePath: String?) {
+    self.connection = connection
+    self.threadId = threadId
+    self.cwd = cwd
+    self.worktreePath = worktreePath
+  }
+
+  var activeGroup: Group? { groups.first { $0.ids.contains(active ?? "") } ?? groups.first }
+  var allIds: [String] { groups.flatMap(\.ids) }
+
+  func label(_ id: String) -> String {
+    if let label = summaries[id]?.label, !label.isEmpty { return label }
+    // `getTerminalLabel`: term-N → Terminal N.
+    if id.hasPrefix("term-"), let number = Int(id.dropFirst(5).prefix { $0.isNumber }) { return "Terminal \(number)" }
+    return "Terminal"
+  }
+
+  func start() {
+    if let saved = Self.layouts[threadId], !saved.groups.isEmpty {
+      groups = saved.groups
+      active = saved.active
+      groups.flatMap(\.ids).forEach(attach)
     }
-    .frame(height: 260)
-    .onAppear { model.start() }
-    .onDisappear { model.stop() }
+    metadata = Task { [weak self, connection] in
+      do {
+        for try await events in connection.stream("subscribeTerminalMetadata", payload: [:]) {
+          for event in events { self?.applyMetadata(event) }
+        }
+      } catch {}
+    }
+  }
+
+  func stop() {
+    metadata?.cancel()
+    sessions.values.forEach { $0.stop() }
+    Self.layouts[threadId] = Layout(groups: groups, active: active)
+  }
+
+  private func applyMetadata(_ event: JSON) {
+    func record(_ summary: JSON) {
+      guard summary["threadId"]?.string == threadId, let id = summary["terminalId"]?.string else { return }
+      serverIds.insert(id)
+      summaries[id] = (summary["label"]?.string ?? "", summary["hasRunningSubprocess"]?.bool == true)
+    }
+    switch event["type"]?.string {
+    case "snapshot":
+      let terminals = event["terminals"]?.array ?? []
+      terminals.forEach(record)
+      guard groups.isEmpty else { return }
+      // First open this session: show the shells still running on the server.
+      let live = terminals.filter {
+        $0["threadId"]?.string == threadId && ["running", "starting"].contains($0["status"]?.string ?? "")
+      }.compactMap { $0["terminalId"]?.string }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+      if live.isEmpty { newTerminal() } else { live.forEach(addGroup) }
+      if Debug.environment["T3_TERMINAL_SPLIT"] != nil { split(stacked: false) }
+    case "upsert": event["terminal"].map(record)
+    case "remove":
+      if event["threadId"]?.string == threadId, let id = event["terminalId"]?.string { summaries[id] = nil }
+    default: break
+    }
+  }
+
+  /// `nextTerminalId`: the lowest unused `term-N`.
+  private func nextId() -> String {
+    let used = serverIds.union(allIds)
+    var number = 1
+    while used.contains("term-\(number)") { number += 1 }
+    return "term-\(number)"
+  }
+
+  private func attach(_ id: String) {
+    guard sessions[id] == nil else { return }
+    let session = TerminalSession(id: id, connection: connection, threadId: threadId, cwd: cwd, worktreePath: worktreePath)
+    session.onExit = { [weak self] in self?.remove(id) }
+    sessions[id] = session
+    session.start()
+  }
+
+  private func addGroup(_ id: String) {
+    groups.append(Group(id: "group-\(id)", ids: [id]))
+    active = id
+    attach(id)
+  }
+
+  func newTerminal() {
+    let id = nextId()
+    serverIds.insert(id)
+    addGroup(id)
+  }
+
+  /// Inserts after the active pane; a no-op once the group holds four.
+  func split(stacked: Bool) {
+    guard let group = activeGroup, let index = groups.firstIndex(of: group) else { return newTerminal() }
+    guard group.ids.count < Self.maxPerGroup else { return }
+    let id = nextId()
+    serverIds.insert(id)
+    let position = (group.ids.firstIndex(of: active ?? "") ?? group.ids.count - 1) + 1
+    groups[index].ids.insert(id, at: position)
+    if group.ids.count == 1 { groups[index].stacked = stacked }
+    active = id
+    attach(id)
+  }
+
+  func close(_ id: String) {
+    let session = sessions[id]
+    remove(id)
+    Task { await session?.close() }
+  }
+
+  private func remove(_ id: String) {
+    sessions[id]?.stop()
+    sessions[id] = nil
+    for index in groups.indices { groups[index].ids.removeAll { $0 == id } }
+    groups.removeAll { $0.ids.isEmpty }
+    if active == id { active = activeGroup?.ids.last ?? groups.last?.ids.last }
+  }
+
+  func activate(_ id: String) { active = id }
+
+  /// URLs open in this thread's browser panel; paths open in the preferred editor.
+  func open(link: String) {
+    var target = link
+    if target.hasPrefix("file://") { target = URL(string: target)?.path ?? target }
+    if target.range(of: "^[a-zA-Z][a-zA-Z0-9+.-]*://", options: .regularExpression) != nil {
+      NotificationCenter.default.post(name: .openInPreview, object: nil, userInfo: ["threadId": threadId, "url": target])
+      return
+    }
+    let resolved = Self.resolvePath(target, cwd: cwd)
+    Task { [connection] in
+      var editor = UserDefaults.standard.string(forKey: "preferredEditor") ?? ""
+      if editor.isEmpty {
+        let config = try? await connection.call("server.getConfig", payload: [:])
+        let editors = config?["availableEditors"]?.array?.compactMap(\.string) ?? []
+        editor = editors.first { $0 != "file-manager" } ?? editors.first ?? ""
+      }
+      guard !editor.isEmpty else { return }
+      _ = try? await connection.call("shell.openInEditor", payload: ["cwd": .string(resolved), "editor": .string(editor)])
+    }
+  }
+
+  /// `resolvePathLinkTarget`: `~/` from the cwd's home, relative paths from the cwd; `:line:col` kept.
+  static func resolvePath(_ link: String, cwd: String) -> String {
+    if link.hasPrefix("/") { return link }
+    if link.hasPrefix("~/") {
+      let home = cwd.range(of: "^/(Users|home)/[^/]+", options: .regularExpression).map { String(cwd[$0]) }
+      return home.map { $0 + link.dropFirst() } ?? link
+    }
+    var relative = Substring(link)
+    while relative.hasPrefix("./") { relative = relative.dropFirst(2) }
+    return (cwd.hasSuffix("/") ? cwd : cwd + "/") + relative
   }
 }
 
-/// SwiftTerm's view: keystrokes go to `terminal.write`, size to `terminal.resize`.
-struct EmulatorView: NSViewRepresentable {
+extension Notification.Name {
+  /// `userInfo`: `threadId`, `url`. The thread's `PreviewHost` opens it.
+  static let openInPreview = Notification.Name("T3OpenInPreview")
+}
+
+struct TerminalPanel: View {
+  let model: TerminalModel
+  let close: () -> Void
+  @AppStorage("terminalHeight") private var height: Double = 280
+  @State private var dragStart: Double?
+  @Environment(\.keybindings) private var bindings
+
+  var body: some View {
+    VStack(spacing: 0) {
+      // Drag to resize, like the web drawer's top edge (min 180).
+      Color.clear.frame(height: 5).contentShape(.rect)
+        .onHover { inside in if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+        .gesture(DragGesture(coordinateSpace: .global).onChanged { drag in
+          let start = dragStart ?? height
+          dragStart = start
+          height = min(max(180, start - drag.translation.height), 900)
+        }.onEnded { _ in dragStart = nil })
+      toolbar
+      HStack(spacing: 0) {
+        if model.allIds.count > 1 {
+          TerminalList(model: model).frame(width: 170)
+          Divider()
+        }
+        panes
+      }
+    }
+    .frame(height: height)
+    .background(TerminalTheme.background)
+    .onAppear { model.start() }
+    .onDisappear { model.stop() }
+  }
+
+  private var toolbar: some View {
+    let full = (model.activeGroup?.ids.count ?? 0) >= TerminalModel.maxPerGroup
+    let suffix = full ? " (max 4 per group)" : ""
+    return HStack(spacing: 6) {
+      Text(model.active.map(model.label) ?? "Terminal").font(Theme.Text.xs.weight(.medium))
+      if let active = model.active, let status = model.sessions[active]?.status, status != "running" {
+        Text(status).font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground)
+      }
+      Spacer()
+      Button { model.split(stacked: false) } label: { Image(systemName: "rectangle.split.2x1") }
+        .help("Split Terminal Horizontally (\(shortcut("terminal.split", "⌘D")))\(suffix)").disabled(full)
+      Button { model.split(stacked: true) } label: { Image(systemName: "rectangle.split.1x2") }
+        .help("Split Terminal Vertically (\(shortcut("terminal.splitVertical", "⇧⌘D")))\(suffix)").disabled(full)
+      Button { model.newTerminal() } label: { Image(systemName: "plus") }
+        .help("New Terminal (\(shortcut("terminal.new", "⌘N")))")
+      Button { if let id = model.active { Task { await model.sessions[id]?.clear() } } } label: { Image(systemName: "eraser") }
+        .help("Clear")
+      Button { if let id = model.active { Task { await model.sessions[id]?.restart() } } } label: { Image(systemName: "arrow.clockwise") }
+        .help("Restart")
+      Button { if let id = model.active { model.close(id) } } label: { Image(systemName: "trash") }
+        .help("Close Terminal (\(shortcut("terminal.close", "⌘W")))")
+      Button(action: close) { Image(systemName: "xmark") }.help("Hide the terminal drawer")
+    }
+    .buttonStyle(.borderless)
+    .font(.system(size: 12))
+    .padding(.horizontal, 8).padding(.vertical, 3)
+  }
+
+  @ViewBuilder private var panes: some View {
+    if let group = model.activeGroup {
+      let layout = group.stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+      layout {
+        ForEach(Array(group.ids.enumerated()), id: \.element) { index, id in
+          if index > 0 { Divider() }
+          if let session = model.sessions[id] {
+            VStack(spacing: 0) {
+              EmulatorView(session: session, model: model, bindings: bindings, focused: id == model.active)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+              if let error = session.error {
+                Text(error).font(Theme.Text.xxs).foregroundStyle(Theme.error).lineLimit(2).padding(.horizontal, 6)
+              }
+            }
+            .overlay { if group.ids.count > 1, id != model.active { Color.black.opacity(0.04).allowsHitTesting(false) } }
+          }
+        }
+      }
+    } else {
+      ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  private func shortcut(_ command: String, _ fallback: String) -> String {
+    bindings.first { $0.command == command }?.label ?? fallback
+  }
+}
+
+/// The drawer's left list once there is more than one terminal: groups, then panes.
+private struct TerminalList: View {
   let model: TerminalModel
 
-  func makeNSView(context: Context) -> SwiftTerm.TerminalView {
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 2) {
+        ForEach(model.groups, id: \.id) { group in
+          Text("\(group.ids.count == 1 ? "Single" : group.stacked ? "Stacked" : "Side by side") · \(group.ids.count)")
+            .font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground).padding(.top, 6).padding(.horizontal, 8)
+          ForEach(group.ids, id: \.self) { id in
+            HStack(spacing: 6) {
+              Button { model.close(id) } label: { Image(systemName: "terminal") }
+                .buttonStyle(.borderless).help("Close \(model.label(id))")
+              Text(model.label(id)).lineLimit(1)
+              Spacer(minLength: 0)
+              if model.summaries[id]?.running == true {
+                Circle().fill(Color.teal).frame(width: 6, height: 6).help("Terminal process running")
+              }
+            }
+            .font(Theme.Text.xs)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(id == model.active ? Theme.accent : .clear, in: .rect(cornerRadius: 5))
+            .contentShape(.rect)
+            .onTapGesture { model.activate(id) }
+          }
+        }
+      }
+      .padding(4)
+    }
+  }
+}
+
+/// The web terminal's palette (`terminalThemeFromApp`, apps/web/src/index.css).
+enum TerminalTheme {
+  static let background = Theme.background
+  static let light: [UInt32] = [
+    0x000000, 0xCD3131, 0x107C10, 0x949800, 0x0451A5, 0xBC05BC, 0x0598BC, 0x555555,
+    0x666666, 0xCD3131, 0x14CE14, 0xB5BA00, 0x0451A5, 0xBC05BC, 0x0598BC, 0xA5A5A5,
+  ]
+  static let dark: [UInt32] = [
+    0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
+    0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xE5E5E5,
+  ]
+
+  static func apply(to view: SwiftTerm.TerminalView) {
+    let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    view.installColors((dark ? Self.dark : Self.light).map(Self.color))
+    view.nativeBackgroundColor = NSColor(hex: dark ? 0x0A0A0A : 0xFCFCFC)
+    view.nativeForegroundColor = NSColor(hex: dark ? 0xF5F5F5 : 0x27272A)
+    view.caretColor = dark ? NSColor(hex: 0xB4CBFF) : NSColor(hex: 0x26384E)
+    view.selectedTextBackgroundColor = dark ? NSColor(hex: 0xB4CBFF, alpha: 0.25) : NSColor(hex: 0x253F63, alpha: 0.2)
+  }
+
+  private static func color(_ rgb: UInt32) -> SwiftTerm.Color {
+    func channel(_ shift: UInt32) -> UInt16 { UInt16((rgb >> shift) & 0xFF) * 257 }
+    return SwiftTerm.Color(red: channel(16), green: channel(8), blue: channel(0))
+  }
+}
+
+private extension NSColor {
+  convenience init(hex: UInt32, alpha: CGFloat = 1) {
+    self.init(
+      srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+      blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+  }
+}
+
+/// SwiftTerm plus the web terminal's key handling (apps/web/src/keybindings.ts).
+final class T3TerminalView: SwiftTerm.TerminalView {
+  /// Drawer commands while this pane has focus (`when: terminalFocus`).
+  var command: ((String) -> Bool)?
+  var bindings: [Keybinding] = []
+
+  static let fallbacks: [(command: String, key: String, shift: Bool)] = [
+    ("terminal.split", "d", false), ("terminal.splitVertical", "d", true), ("terminal.new", "n", false),
+    ("terminal.close", "w", false),
+  ]
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    TerminalTheme.apply(to: self)
+  }
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+    let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+    if let name = drawerCommand(key: key, flags: flags), command?(name) == true { return true }
+    switch (flags, event.keyCode) {
+    case ([.command], 40): send(txt: "\u{0c}")  // ⌘K clears like Ctrl+L
+    case ([.command], 123): send(txt: "\u{01}")  // ⌘← line start
+    case ([.command], 124): send(txt: "\u{05}")  // ⌘→ line end
+    case ([.command], 51): send(txt: "\u{15}")  // ⌘⌫ delete to line start
+    case ([.command], 8): copy(self)
+    case ([.command], 9): paste(self)
+    case ([.command], 0): selectAll(self)
+    // ⌥←/⌥→ move by word (ESC b / ESC f), whatever the shell's keymap.
+    case ([.option], 123): send(txt: "\u{1b}b")
+    case ([.option], 124): send(txt: "\u{1b}f")
+    default: return super.performKeyEquivalent(with: event)
+    }
+    return true
+  }
+
+  private func drawerCommand(key: String, flags: NSEvent.ModifierFlags) -> String? {
+    let terminalBindings = bindings.filter { $0.command.hasPrefix("terminal.") && $0.command != "terminal.toggle" }
+    if !terminalBindings.isEmpty {
+      return terminalBindings.first { binding in
+        binding.key.lowercased() == key && binding.command_ == flags.contains(.command)
+          && binding.shift == flags.contains(.shift) && binding.option == flags.contains(.option)
+          && binding.control == flags.contains(.control)
+      }?.command
+    }
+    guard flags.subtracting(.shift) == [.command] else { return nil }
+    return Self.fallbacks.first { $0.key == key && $0.shift == flags.contains(.shift) }?.command
+  }
+}
+
+/// One pane: keystrokes go to `terminal.write`, size to `terminal.resize`.
+struct EmulatorView: NSViewRepresentable {
+  let session: TerminalSession
+  let model: TerminalModel
+  let bindings: [Keybinding]
+  let focused: Bool
+
+  func makeNSView(context: Context) -> T3TerminalView {
     // A zero frame would start a 1×1 terminal and resize the server's shell to it.
-    let view = SwiftTerm.TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 230))
-    view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-    view.nativeBackgroundColor = .textBackgroundColor
-    view.nativeForegroundColor = .textColor
+    let view = T3TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 230))
+    view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    TerminalTheme.apply(to: view)
+    view.changeScrollback(10_000)
+    view.optionAsMetaKey = true
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.terminalDelegate = context.coordinator
-    model.sink = { [weak view] text in view?.feed(text: text) }
+    session.sink = { [weak view] text in view?.feed(text: text) }
     return view
   }
 
-  func updateNSView(_ view: SwiftTerm.TerminalView, context: Context) {}
+  func updateNSView(_ view: T3TerminalView, context: Context) {
+    view.bindings = bindings
+    let model = model
+    view.command = { name in
+      switch name {
+      case "terminal.split": model.split(stacked: false)
+      case "terminal.splitVertical": model.split(stacked: true)
+      case "terminal.new": model.newTerminal()
+      case "terminal.close": if let id = model.active { model.close(id) }
+      default: return false
+      }
+      return true
+    }
+    if focused, view.window != nil, view.window?.firstResponder !== view {
+      DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+    }
+  }
 
   /// The emulator's intrinsic width would otherwise widen the whole window.
-  func sizeThatFits(_ proposal: ProposedViewSize, nsView: SwiftTerm.TerminalView, context: Context) -> CGSize? {
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: T3TerminalView, context: Context) -> CGSize? {
     CGSize(width: proposal.width ?? 400, height: proposal.height ?? 230)
   }
 
-  static func dismantleNSView(_ view: SwiftTerm.TerminalView, coordinator: Coordinator) {
-    coordinator.model.sink = nil
+  static func dismantleNSView(_ view: T3TerminalView, coordinator: Coordinator) {
+    coordinator.session.sink = nil
   }
 
-  func makeCoordinator() -> Coordinator { Coordinator(model: model) }
+  func makeCoordinator() -> Coordinator { Coordinator(session: session, model: model) }
 
   final class Coordinator: NSObject, TerminalViewDelegate {
+    let session: TerminalSession
     let model: TerminalModel
-    init(model: TerminalModel) { self.model = model }
+    init(session: TerminalSession, model: TerminalModel) {
+      self.session = session
+      self.model = model
+    }
 
     func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
       let text = String(decoding: data, as: UTF8.self)
-      let model = model
-      Task { @MainActor in await model.write(text) }
+      let session = session
+      Task { @MainActor in await session.write(text) }
     }
 
     func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
+      let session = session
+      Task { @MainActor in await session.resize(cols: newCols, rows: newRows) }
+    }
+
+    /// ⌘-click on a URL or path (`isTerminalLinkActivation`).
+    func requestOpenLink(source: SwiftTerm.TerminalView, link: String, params: [String: String]) {
       let model = model
-      Task { @MainActor in await model.resize(cols: newCols, rows: newRows) }
+      Task { @MainActor in model.open(link: link) }
     }
 
     func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}
