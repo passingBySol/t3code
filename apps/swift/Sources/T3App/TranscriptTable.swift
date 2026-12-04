@@ -117,6 +117,7 @@ struct TranscriptTable: NSViewRepresentable {
       reachedTop = next.reachedTop
       connection = next.connection
       if next.layout != layout {
+        if layout != nil, next.layout.zoom != layout?.zoom { auditSoon() }
         layout = next.layout
         scrollView.contentInsets = NSEdgeInsets(
           top: next.layout.verticalPadding, left: 0, bottom: max(0, next.layout.verticalPadding - next.layout.spacing),
@@ -162,8 +163,12 @@ struct TranscriptTable: NSViewRepresentable {
     @discardableResult private func configure(_ cell: TranscriptCell, _ entry: Entry) -> Bool {
       cell.version = entry.version
       cell.lane = lane
+      // Rows read the zoom through Observation, which reaches the hosted graph
+      // a turn later; measuring now would reuse the old zoom's layout and leave
+      // rows too tall or too short. A new identity per zoom forces a fresh one.
       cell.host.rootView = AnyView(
         entry.content()
+          .id(layout?.zoom ?? 1)
           .frame(width: lane.width, alignment: .leading)
           .fixedSize(horizontal: false, vertical: true)
           .font(Theme.Text.sm)
@@ -243,16 +248,25 @@ struct TranscriptTable: NSViewRepresentable {
     }
 
     /// The first visible row and how far its top sits from the viewport's.
-    private func topAnchor() -> (id: String, offset: CGFloat)? {
+    private func topAnchor() -> Anchor? {
       let visible = clip.bounds
       let rows = table.rows(in: visible)
       guard rows.length > 0, rows.location < entries.count else { return nil }
-      return (entries[rows.location].id, table.rect(ofRow: rows.location).minY - visible.minY)
+      let rect = table.rect(ofRow: rows.location)
+      return Anchor(
+        id: entries[rows.location].id, offset: rect.minY - visible.minY, height: rect.height,
+        reflow: SizeKey(version: 0, width: lane.width, zoom: layout?.zoom ?? 1))
     }
 
-    private func restore(_ anchor: (id: String, offset: CGFloat)) {
+    /// Puts the anchor row back where it was. When the text reflowed (a zoom
+    /// or a width change), the offset scales with the row's height, so the
+    /// reader stays on the same part of a long reply. Streamed growth does not
+    /// scale it: the part being read stays put.
+    private func restore(_ anchor: Anchor) {
       guard let index = entries.firstIndex(where: { $0.id == anchor.id }) else { return }
-      scroll(to: table.rect(ofRow: index).minY - anchor.offset)
+      let rect = table.rect(ofRow: index)
+      let reflowed = anchor.reflow != SizeKey(version: 0, width: lane.width, zoom: layout?.zoom ?? 1)
+      scroll(to: rect.minY - (reflowed ? anchor.offset * rect.height / max(anchor.height, 1) : anchor.offset))
     }
 
     private func center(_ id: String) {
@@ -285,6 +299,38 @@ struct TranscriptTable: NSViewRepresentable {
       checkTop()
     }
 
+    // MARK: Debug
+
+    /// `T3_TRACE`: after a zoom, logs visible rows whose cached height, a
+    /// fresh measurement, the row rect or the hosted view's frame disagree.
+    private func auditSoon() {
+      guard Debug.tracing else { return }
+      for delay in [0.0, 0.6] {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.audit() }
+      }
+    }
+
+    private func audit() {
+      let rows = table.rows(in: clip.bounds)
+      var mismatched = 0
+      for row in rows.location..<min(NSMaxRange(rows), entries.count) {
+        guard let cell = cells[entries[row].id], let height = cell.height else { continue }
+        let fresh = cell.fittingHeight()
+        let rect = table.rect(ofRow: row)
+        let frame = cell.host.view.frame
+        let spacing = layout?.spacing ?? 0
+        guard
+          abs(fresh - height) > 1 || abs(frame.height - height) > 1 || abs(rect.height - height - spacing) > 1
+            || abs(cell.frame.height - rect.height) > 1 || frame.width != cell.lane.width || frame.minX != cell.lane.x
+        else { continue }
+        mismatched += 1
+        Debug.trace(
+          "zoom audit row \(row) \(entries[row].id.prefix(8)): height \(height) fresh \(fresh) ideal \(cell.host.preferredContentSize.height) rect \(rect.height) cell \(cell.frame.height) host \(frame) lane \(cell.lane)"
+        )
+      }
+      Debug.trace("zoom audit: \(rows.length) visible, \(mismatched) mismatched, zoom \(layout?.zoom ?? 0)")
+    }
+
     // MARK: NSTableView
 
     func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
@@ -299,6 +345,13 @@ struct TranscriptTable: NSViewRepresentable {
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
   }
+}
+
+private struct Anchor {
+  let id: String
+  let offset: CGFloat
+  let height: CGFloat
+  let reflow: SizeKey
 }
 
 private struct SizeKey: Equatable {
@@ -338,10 +391,13 @@ private struct SizeKey: Equatable {
 
   override var isFlipped: Bool { true }
 
+  func fittingHeight() -> CGFloat {
+    max(1, host.sizeThatFits(in: CGSize(width: lane.width, height: .greatestFiniteMagnitude)).height.rounded(.up))
+  }
+
   /// Measures the row at the lane width. Returns whether the height changed.
   func measure() -> Bool {
-    let size = host.sizeThatFits(in: CGSize(width: lane.width, height: .greatestFiniteMagnitude))
-    let next = max(1, size.height.rounded(.up))
+    let next = fittingHeight()
     defer { height = next; needsLayout = true }
     return next != height
   }
