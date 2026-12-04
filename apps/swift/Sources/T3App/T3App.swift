@@ -23,6 +23,8 @@ struct T3App: App {
     Debug.traceOcclusion()
     Debug.scheduleHide()
     Debug.scheduleZoom()
+    SmoothWheelScroller.shared.install()
+    Debug.scheduleWheel()
     Debug.scheduleInput()
   }
 

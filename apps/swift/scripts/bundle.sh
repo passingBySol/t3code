@@ -15,6 +15,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleIdentifier</key><string>codes.t3.swift</string>
   <key>CFBundleName</key><string>T3 Code (Swift)</string>
+  <key>CFBundleDisplayName</key><string>T3 Code (Swift)</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>CFBundleExecutable</key><string>T3App</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>

@@ -29,19 +29,41 @@ enum Debug {
       guard let window = NSApplication.shared.windows.first(where: \.isVisible), let view = window.contentView else { return }
       let point = CGPoint(x: view.bounds.width * 0.55, y: view.bounds.height * 0.5)
       let phased = environment["T3_SCROLL_PHASED"] != nil
-      for step in 0..<12 {
+      // `T3_SCROLL_STEPS` / `T3_SCROLL_DELTA` make a longer, finer scroll for profiling.
+      let steps = Int(environment["T3_SCROLL_STEPS"] ?? "") ?? 12
+      let delta = Int(environment["T3_SCROLL_DELTA"] ?? "").map { delta < 0 ? -$0 : $0 } ?? delta
+      for step in 0..<steps {
         guard let event = CGEvent(
           scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(delta), wheel2: 0, wheel3: 0)
         else { continue }
         event.location = window.convertPoint(toScreen: point).flippedForCG
         if phased {
-          let phase = step == 0 ? CGScrollPhase.began : step == 11 ? .ended : .changed
+          let phase = step == 0 ? CGScrollPhase.began : step == steps - 1 ? .ended : .changed
           event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
         }
         if let ns = NSEvent(cgEvent: event), let target = scrollView(in: view, at: point) { target.scrollWheel(with: ns) }
         try? await Task.sleep(for: .milliseconds(16))
       }
       trace("scripted scroll \(key)")
+    }
+  }
+
+  /// `T3_WHEEL_AFTER=N` queues five mouse-wheel notches (line deltas, scrolling
+  /// up) over the transcript after N seconds, through the app's event queue.
+  @MainActor static func scheduleWheel() {
+    guard let delay = Double(environment["T3_WHEEL_AFTER"] ?? "") else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+      guard let window = NSApplication.shared.windows.first(where: \.isVisible), let view = window.contentView else { return }
+      let point = window.convertPoint(toScreen: CGPoint(x: view.bounds.width * 0.55, y: view.bounds.height * 0.5))
+      for _ in 0..<5 {
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0)
+        else { continue }
+        event.location = point.flippedForCG
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
+        if let ns = NSEvent(cgEvent: event) { NSApplication.shared.postEvent(ns, atStart: false) }
+      }
+      trace("wheel notches queued")
     }
   }
 

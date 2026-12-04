@@ -12,6 +12,7 @@ final class ThreadNotifier: NSObject, UNUserNotificationCenterDelegate {
   }
 
   private var previous: [String: Seen]?
+  private var authorized = false
   private let open: (String) -> Void
   /// Notifications need a bundled app; a bare `swift run` binary has no bundle id.
   private let center: UNUserNotificationCenter? =
@@ -21,7 +22,10 @@ final class ThreadNotifier: NSObject, UNUserNotificationCenterDelegate {
     self.open = open
     super.init()
     center?.delegate = self
-    center?.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    center?.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
+      Debug.trace("notifications granted \(granted) \(error.map { "\($0)" } ?? "")")
+      Task { @MainActor in self?.authorized = granted }
+    }
   }
 
   func observe(_ threads: [JSON], openThreadId: String?) {
@@ -59,15 +63,21 @@ final class ThreadNotifier: NSObject, UNUserNotificationCenterDelegate {
         : status == "approval" ? "Approval needed"
         : status == "limited" ? "Usage limit reached"
         : status == "failed" ? "Thread failed" : "Input needed"
-      post(title: title, body: thread["title"]?.string ?? "", threadId: id)
+      post(title: title, body: thread["title"]?.string ?? "", threadId: id, kind: kind)
     }
     previous = next
     NSApplication.shared.dockTile.badgeLabel = pending > 0 ? String(pending) : nil
   }
 
-  private func post(title: String, body: String, threadId: String) {
+  private func post(title: String, body: String, threadId: String, kind: String) {
     Debug.trace("notify: \(title) — \(body)")
-    guard let center, ClientSettings.notifications else { return }
+    guard ClientSettings.notifications else { return }
+    // Banners need a signed app; an ad-hoc build is refused, so bounce the
+    // Dock icon instead: until noticed for input, once for a completion.
+    guard let center, authorized else {
+      NSApplication.shared.requestUserAttention(kind == "completion" ? .informationalRequest : .criticalRequest)
+      return
+    }
     let content = UNMutableNotificationContent()
     content.title = title
     content.body = body
