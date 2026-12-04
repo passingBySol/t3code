@@ -285,7 +285,7 @@ struct ProviderAuthSection: View {
     .defaultScrollAnchor(.bottom)
     .frame(height: 160)
     .background(Theme.background, in: RoundedRectangle(cornerRadius: 8))
-    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.input))
+    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.input) }
     TextField("", text: $terminalInput, prompt: Text("Type a response and press Return"))
       .textFieldStyle(.roundedBorder)
       .font(Theme.Text.mono)

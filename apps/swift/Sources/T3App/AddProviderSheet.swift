@@ -172,7 +172,7 @@ struct AddProviderSheet: View {
       .padding(.horizontal, 12)
       .padding(.vertical, 10)
       .background(selected ? Theme.primary.opacity(0.1) : Theme.card, in: RoundedRectangle(cornerRadius: 8))
-      .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Theme.primary : Theme.border.opacity(0.6), lineWidth: selected ? 2 : 1))
+      .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Theme.primary : Theme.border.opacity(0.6), lineWidth: selected ? 2 : 1) }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -489,7 +489,7 @@ struct AcpRegistrySearch: View {
         .font(Theme.Text.sm)
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Theme.background, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.input))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.input) }
         Button("Enter manually", action: onManual).buttonStyle(.borderless)
         Button("Local ACP command", action: onLocal)
       }
@@ -506,7 +506,7 @@ struct AcpRegistrySearch: View {
             Text("Try a broader search.").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
           }
           .frame(maxWidth: .infinity, minHeight: 112)
-          .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4])))
+          .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4])) }
         } else {
           // Lazy, so only rows scrolled into view load their icons.
           ScrollView {

@@ -97,7 +97,7 @@ struct ProviderAccentBadge: View {
         .padding(.horizontal, 2)
         .frame(minWidth: 12, minHeight: 12)
         .background(color, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.card, lineWidth: 1))
+        .overlay { Capsule().strokeBorder(Theme.card, lineWidth: 1) }
         .offset(x: 5, y: 5)
     }
   }

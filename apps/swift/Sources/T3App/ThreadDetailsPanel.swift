@@ -86,7 +86,7 @@ struct ThreadDetailsPanel: View {
     }
     .frame(width: Self.width)
     .background(Theme.card, in: RoundedRectangle(cornerRadius: Zoom.px(24)))
-    .overlay(RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1))
+    .overlay { RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1) }
     .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
     // One model for the row, the totals and the popover, following git status while the panel is shown.
     .task {

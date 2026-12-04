@@ -675,7 +675,7 @@ struct ProjectColorPanel: View {
       HStack(spacing: Zoom.px(6)) {
         ForEach(ProjectTint.presets, id: \.self) { preset in
           Circle().fill(Color(hex: preset)).frame(width: Zoom.px(20), height: Zoom.px(20))
-            .overlay(Circle().strokeBorder(Theme.foreground.opacity(color == preset ? 0.8 : 0.1), lineWidth: color == preset ? 2 : 1))
+            .overlay { Circle().strokeBorder(Theme.foreground.opacity(color == preset ? 0.8 : 0.1), lineWidth: color == preset ? 2 : 1) }
             .contentShape(Circle())
             .onTapGesture { setColor(preset) }
             .accessibilityLabel("Use #\(String(preset, radix: 16))")

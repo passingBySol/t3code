@@ -273,9 +273,10 @@ private struct AppearanceModeTile: View {
       .padding(8)
       .frame(maxWidth: .infinity)
       .background(selected ? Theme.accent.opacity(0.3) : Theme.card.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-      .overlay(
+      .overlay {
         RoundedRectangle(cornerRadius: 12)
-          .strokeBorder(selected ? Theme.primary : Theme.border.opacity(0.7), lineWidth: 1))
+          .strokeBorder(selected ? Theme.primary : Theme.border.opacity(0.7), lineWidth: 1)
+      }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -311,7 +312,7 @@ private struct ThemeCard: View {
             HStack(spacing: -4) {
               ForEach([0, 6, 9], id: \.self) { role in
                 Circle().fill(Color(hex: colors[role])).frame(width: 14, height: 14)
-                  .overlay(Circle().strokeBorder(Theme.border.opacity(0.6)))
+                  .overlay { Circle().strokeBorder(Theme.border.opacity(0.6)) }
               }
             }
           }
@@ -326,9 +327,10 @@ private struct ThemeCard: View {
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(selected ? Theme.accent.opacity(0.3) : Theme.card.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-      .overlay(
+      .overlay {
         RoundedRectangle(cornerRadius: 12)
-          .strokeBorder(selected ? Theme.primary : Theme.border.opacity(0.7), lineWidth: 1))
+          .strokeBorder(selected ? Theme.primary : Theme.border.opacity(0.7), lineWidth: 1)
+      }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

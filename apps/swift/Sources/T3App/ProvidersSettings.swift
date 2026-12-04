@@ -1001,8 +1001,9 @@ struct ProviderModelsSection: View {
           .padding(.horizontal, 10)
           .padding(.vertical, 6)
           .background(Theme.background, in: RoundedRectangle(cornerRadius: 8))
-          .overlay(
-            RoundedRectangle(cornerRadius: 8).strokeBorder(addingModel ? Theme.primary.opacity(0.6) : Theme.input, lineWidth: 1))
+          .overlay {
+            RoundedRectangle(cornerRadius: 8).strokeBorder(addingModel ? Theme.primary.opacity(0.6) : Theme.input, lineWidth: 1)
+          }
         Button("Add", action: addCustom).controlSize(.small).disabled(newModel.trimmingCharacters(in: .whitespaces).isEmpty)
       }
       .padding(.horizontal, 16)

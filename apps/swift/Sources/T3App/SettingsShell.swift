@@ -89,7 +89,7 @@ struct SettingsSidebar: View {
   private var pages: [SettingsPage] {
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
     guard !needle.isEmpty else { return SettingsPage.allCases }
-    return SettingsPage.allCases.filter { "\($0.title) \($0.keywords)".lowercased().contains(needle) }
+    return SettingsPage.allCases.filter { "\($0.title) \($0.keywords)".localizedStandardContains(needle) }
   }
 
   var body: some View {
@@ -113,7 +113,7 @@ struct SettingsSidebar: View {
         if query.isEmpty {
           Text("/").font(Theme.Text.xxs.monospaced()).foregroundStyle(Theme.mutedForeground)
             .padding(.horizontal, 5).frame(height: 18)
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.border))
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.border) }
         } else {
           Button { query = "" } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
             .buttonStyle(.plain).foregroundStyle(Theme.mutedForeground).help("Clear settings search")
@@ -418,7 +418,7 @@ extension View {
   func settingsCardStyle() -> some View {
     background(Theme.card.opacity(0.4))
       .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge))
-      .overlay(RoundedRectangle(cornerRadius: Theme.radiusLarge).strokeBorder(Theme.border.opacity(0.6)))
+      .overlay { RoundedRectangle(cornerRadius: Theme.radiusLarge).strokeBorder(Theme.border.opacity(0.6)) }
   }
 }
 
@@ -539,8 +539,9 @@ struct SettingsTextField: View {
     .frame(width: width)
     .frame(maxWidth: width == nil ? .infinity : nil)
     .background(Theme.background, in: RoundedRectangle(cornerRadius: 8))
-    .overlay(
-      RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Theme.primary.opacity(0.6) : Theme.input, lineWidth: 1))
+    .overlay {
+      RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Theme.primary.opacity(0.6) : Theme.input, lineWidth: 1)
+    }
   }
 
   private func save() {

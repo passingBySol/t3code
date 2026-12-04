@@ -313,7 +313,7 @@ struct PullRequestDetailView: View {
       TextEditor(text: $draft)
         .font(.ui(.body))
         .frame(minHeight: Zoom.px(80))
-        .overlay(RoundedRectangle(cornerRadius: Zoom.px(6)).stroke(.quaternary))
+        .overlay { RoundedRectangle(cornerRadius: Zoom.px(6)).stroke(.quaternary) }
       HStack {
         if !model.verdicts.isEmpty {
           Picker("Review", selection: $verdict) {

@@ -322,7 +322,7 @@ struct ComposerView: View {
         ComposerSuggestion(id: $0, label: $0, detail: "", insert: ComposerTokens.mention($0))
       }
     case "$":
-      next = (provider?.skills ?? []).filter { query.isEmpty || $0.name.lowercased().contains(query) }.map {
+      next = (provider?.skills ?? []).filter { query.isEmpty || $0.name.localizedStandardContains(query) }.map {
         ComposerSuggestion(id: $0.name, label: "$\($0.name)", detail: $0.detail, insert: "$\($0.name) ")
       }
     default:

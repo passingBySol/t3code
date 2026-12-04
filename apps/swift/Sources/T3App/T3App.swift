@@ -302,7 +302,7 @@ struct CommandPaletteView: View {
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
     let all = model.threadTitles
     guard !needle.isEmpty else { return Array(all.prefix(8)) }
-    return Array(all.filter { $0.title.lowercased().contains(needle) }.prefix(12))
+    return Array(all.filter { $0.title.localizedStandardContains(needle) }.prefix(12))
   }
 
   private var actions: [(title: String, run: () -> Void)] {
@@ -314,7 +314,7 @@ struct CommandPaletteView: View {
     list.append(("Pull requests…", { NotificationCenter.default.post(name: .showPullRequests, object: nil) }))
     list.append(("Settings…", { NotificationCenter.default.post(name: .showSettings, object: nil) }))
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-    return needle.isEmpty ? list : list.filter { $0.0.lowercased().contains(needle) }
+    return needle.isEmpty ? list : list.filter { $0.0.localizedStandardContains(needle) }
   }
 
   var body: some View {

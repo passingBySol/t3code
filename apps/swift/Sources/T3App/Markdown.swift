@@ -78,7 +78,7 @@ struct MarkdownView: View {
             .padding(.horizontal, Zoom.px(12)).padding(.vertical, Zoom.px(10))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.accent, in: RoundedRectangle(cornerRadius: Zoom.px(8)))
-            .overlay(RoundedRectangle(cornerRadius: Zoom.px(8)).strokeBorder(Theme.border.opacity(0.7)))
+            .overlay { RoundedRectangle(cornerRadius: Zoom.px(8)).strokeBorder(Theme.border.opacity(0.7)) }
         }
       }
     }
