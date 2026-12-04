@@ -62,7 +62,10 @@ struct ThreadView: View {
       if finding { findBar }
       ScrollViewReader { proxy in
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: Zoom.px(16)) {
+          // Not lazy: a lazy stack places rows by estimated heights, and with
+          // selectable text it can leave the bottom blank until the reader
+          // scrolls. The window above bounds how many rows this lays out.
+          VStack(alignment: .leading, spacing: Zoom.px(16)) {
             if model.timeline.count > window || model.hasMoreHistory {
               ProgressView().controlSize(.small).frame(maxWidth: .infinity)
                 .onAppear {
