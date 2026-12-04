@@ -555,7 +555,7 @@ struct AcpRegistrySearch: View {
   private func search(_ text: String) async {
     loading = true
     error = nil
-    let payload: JSON = text.isEmpty ? ["query": "", "limit": .number(Double(Self.maxAgents))] : ["query": .string(String(text.prefix(120)))]
+    let payload = ProviderSetupPayload.searchAcpRegistry(text, maxAgents: Self.maxAgents)
     do {
       let result = try await model.setupCall("server.searchAcpRegistry", payload)
       if !Task.isCancelled { results = result["agents"]?.array ?? [] }
@@ -575,7 +575,7 @@ struct AcpRegistrySearch: View {
       preparing = false
     }
     do {
-      let prepared = try await model.setupCall("server.prepareAcpRegistryAgent", ["agentId": .string(id)])
+      let prepared = try await model.setupCall("server.prepareAcpRegistryAgent", ProviderSetupPayload.prepareAcpRegistryAgent(id))
       onPrepared(agent.setting("id", prepared["agentId"]).setting("version", prepared["version"]).setting("distribution", prepared["distribution"]))
     } catch {
       self.error = setupErrorMessage(error, fallback: "The ACP could not be prepared.")

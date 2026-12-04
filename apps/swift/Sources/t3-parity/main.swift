@@ -354,6 +354,12 @@ if arguments.first == "preview-payloads" {
   exit(0)
 }
 
+// `t3-parity provider-payloads` prints every provider setup RPC input, for schema checks.
+if arguments.first == "provider-payloads" {
+  print(JSON.array(ProviderSetupPayload.catalog.map { ["method": .string($0.method), "payload": $0.payload] }).serialized())
+  exit(0)
+}
+
 // `t3-parity settings-patches` prints every Settings `server.updateSettings` payload.
 if arguments.first == "settings-patches" {
   print(JSON.array(SettingsPatch.catalog).serialized())

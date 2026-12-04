@@ -47,7 +47,7 @@ final class ProviderSetupFeed {
   func followAuth(_ model: AppModel, instanceId: String) async {
     guard let connection = model.viewConnection else { return }
     do {
-      for try await values in connection.stream("provider.auth.subscribe", payload: ["instanceId": .string(instanceId)]) {
+      for try await values in connection.stream("provider.auth.subscribe", payload: ProviderSetupPayload.instance(instanceId)) {
         if let last = values.last { auth = last }
         authFailed = false
       }
@@ -59,7 +59,7 @@ final class ProviderSetupFeed {
   func followInstall(_ model: AppModel, instanceId: String) async {
     guard let connection = model.viewConnection else { return }
     do {
-      for try await values in connection.stream("provider.install.subscribe", payload: ["instanceId": .string(instanceId)]) {
+      for try await values in connection.stream("provider.install.subscribe", payload: ProviderSetupPayload.instance(instanceId)) {
         if let last = values.last { install = last }
         installFailed = false
       }
@@ -156,7 +156,7 @@ struct ProviderAuthSection: View {
     .alert("Sign out?", isPresented: $confirmingSignOut) {
       Button("Cancel", role: .cancel) {}
       Button("Sign out", role: .destructive) {
-        Task { await runner.run("Provider sign-in failed. Try again.") { _ = try await call("provider.auth.logout", [:]) } }
+        Task { await runner.run("Provider sign-in failed. Try again.") { _ = try await model.setupCall("provider.auth.logout", ProviderSetupPayload.instance(instanceId)) } }
       }
     } message: {
       Text(
@@ -207,7 +207,7 @@ struct ProviderAuthSection: View {
       Button("Open docs") { openExternal(docs) }
     } else if active, let flowId = auth?["flowId"]?.string {
       Button("Cancel") {
-        Task { await runner.run("Provider sign-in failed. Try again.") { _ = try await call("provider.auth.cancel", ["flowId": .string(flowId)]) } }
+        Task { await runner.run("Provider sign-in failed. Try again.") { _ = try await model.setupCall("provider.auth.cancel", ProviderSetupPayload.authCancel(instanceId: instanceId, flowId: flowId)) } }
       }
       .buttonStyle(.borderless)
       .disabled(disabled)
@@ -257,7 +257,9 @@ struct ProviderAuthSection: View {
         Button("Continue") {
           Task {
             let sent = await runner.run("Provider sign-in failed. Try again.") {
-              _ = try await call("provider.auth.complete", ["flowId": .string(flowId), "callbackUrl": .string(callback)])
+              _ = try await model.setupCall(
+                "provider.auth.complete",
+                ProviderSetupPayload.authComplete(instanceId: instanceId, flowId: flowId, callbackUrl: callback))
             }
             if sent { values = [:] }
           }
@@ -310,24 +312,21 @@ struct ProviderAuthSection: View {
     .disabled(disabled)
   }
 
-  private func call(_ method: String, _ fields: [String: JSON]) async throws -> JSON {
-    var payload = fields
-    payload["instanceId"] = .string(instanceId)
-    return try await model.setupCall(method, .object(payload))
-  }
-
   private func start() async {
-    var input: [String: JSON] = [:]
-    if !methodId.isEmpty, methods?.contains(where: { $0["id"]?.string == methodId }) == true { input["methodId"] = .string(methodId) }
-    await runner.run("Provider sign-in failed. Try again.") { _ = try await call("provider.auth.start", input) }
+    let known = !methodId.isEmpty && methods?.contains(where: { $0["id"]?.string == methodId }) == true
+    await runner.run("Provider sign-in failed. Try again.") {
+      _ = try await model.setupCall(
+        "provider.auth.start", ProviderSetupPayload.authStart(instanceId: instanceId, methodId: known ? methodId : nil))
+    }
   }
 
   private func send(_ response: JSON) async -> Bool {
     guard let flowId = auth?["flowId"]?.string, let interactionId = interaction?["id"]?.string else { return false }
     return await runner.run("Provider sign-in failed. Try again.") {
-      _ = try await call("provider.auth.respond", [
-        "flowId": .string(flowId), "interactionId": .string(interactionId), "response": response,
-      ])
+      _ = try await model.setupCall(
+        "provider.auth.respond",
+        ProviderSetupPayload.authRespond(
+          instanceId: instanceId, flowId: flowId, interactionId: interactionId, response: response))
     }
   }
 
@@ -339,10 +338,11 @@ struct ProviderAuthSection: View {
       let chunk = rest.prefix(4_096)
       rest = rest.dropFirst(chunk.count)
       do {
-        _ = try await call("provider.auth.respond", [
-          "flowId": .string(flowId), "interactionId": .string(interactionId),
-          "response": ["type": "terminal", "data": .string(String(chunk))],
-        ])
+        _ = try await model.setupCall(
+          "provider.auth.respond",
+          ProviderSetupPayload.authRespond(
+            instanceId: instanceId, flowId: flowId, interactionId: interactionId,
+            response: ["type": "terminal", "data": .string(String(chunk))]))
       } catch {
         runner.error = "The provider sign-in terminal is no longer available."
         return
@@ -521,7 +521,7 @@ struct CodexManagedSetup: View {
           guard let flowId = auth?["flowId"]?.string else { return }
           Task {
             await runner.run("Codex setup failed. Try again.") {
-              _ = try await model.setupCall("provider.auth.cancel", ["instanceId": .string(instanceId), "flowId": .string(flowId)])
+              _ = try await model.setupCall("provider.auth.cancel", ProviderSetupPayload.authCancel(instanceId: instanceId, flowId: flowId))
             }
           }
           onSignInCancelled?()
@@ -535,7 +535,8 @@ struct CodexManagedSetup: View {
         continueWithSignIn = nil
         Task {
           await runner.run("Codex setup failed. Try again.") {
-            _ = try await model.setupCall("provider.install.cancel", ["instanceId": .string(instanceId), "operationId": .string(operationId)])
+            _ = try await model.setupCall(
+              "provider.install.cancel", ProviderSetupPayload.installCancel(instanceId: instanceId, operationId: operationId))
           }
         }
       }
@@ -546,7 +547,7 @@ struct CodexManagedSetup: View {
       Button("Disconnect") {
         Task {
           await runner.run("Codex setup failed. Try again.") {
-            _ = try await model.setupCall("provider.auth.logout", ["instanceId": .string(instanceId)])
+            _ = try await model.setupCall("provider.auth.logout", ProviderSetupPayload.instance(instanceId))
           }
         }
       }
@@ -622,7 +623,7 @@ struct CodexManagedSetup: View {
             let connected = await runner.run("Codex setup failed. Try again.") {
               _ = try await model.setupCall(
                 "provider.auth.complete",
-                ["instanceId": .string(instanceId), "flowId": .string(flowId), "callbackUrl": .string(trimmed)])
+                ProviderSetupPayload.authComplete(instanceId: instanceId, flowId: flowId, callbackUrl: trimmed))
             }
             if connected { callbackDraft = (flowId, "") }
           }
@@ -640,10 +641,9 @@ struct CodexManagedSetup: View {
     openRequested = true
     requestedMethodId = methodId
     let started = await runner.run("Codex setup failed. Try again.") {
-      _ = try await model.setupCall("provider.auth.start", [
-        "instanceId": .string(instanceId), "methodId": .string(methodId),
-        "callbackMode": .string(remote ? "client" : "server"),
-      ])
+      _ = try await model.setupCall(
+        "provider.auth.start",
+        ProviderSetupPayload.authStart(instanceId: instanceId, methodId: methodId, callbackMode: remote ? "client" : "server"))
     }
     if started { awaitingProvider = true } else { openRequested = false }
   }
@@ -656,7 +656,7 @@ struct CodexManagedSetup: View {
     }
     continueWithSignIn = methodId
     let started = await runner.run("Codex setup failed. Try again.") {
-      _ = try await model.setupCall("provider.install.start", ["instanceId": .string(instanceId)])
+      _ = try await model.setupCall("provider.install.start", ProviderSetupPayload.instance(instanceId))
     }
     if !started { continueWithSignIn = nil }
   }

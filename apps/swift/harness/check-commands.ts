@@ -148,3 +148,29 @@ for (const update of updates) {
   }
 }
 console.log(`${updates.length - updateFailures}/${updates.length} settings updates decode`);
+
+// Provider sign-in, install and ACP Registry inputs, decoded with each RPC's payload schema.
+import { WsRpcGroup } from "@t3tools/contracts";
+const providerPayloads = JSON.parse(
+  NodeChildProcess.execFileSync(
+    new URL("../.build/release/t3-parity", import.meta.url).pathname,
+    ["provider-payloads"],
+    { encoding: "utf8" },
+  ),
+);
+let providerFailures = 0;
+for (const { method, payload } of providerPayloads) {
+  try {
+    const rpc = WsRpcGroup.requests.get(method);
+    if (rpc === undefined) throw new Error("unknown RPC method");
+    Schema.decodeUnknownSync(Schema.toCodecJson(rpc.payloadSchema as Schema.Top), {
+      onExcessProperty: "error",
+    })(payload);
+  } catch (error: any) {
+    providerFailures += 1;
+    console.log(`FAIL ${method}: ${String(error.message).split("\n").slice(0, 2).join(" ")}`);
+  }
+}
+console.log(
+  `${providerPayloads.length - providerFailures}/${providerPayloads.length} provider setup inputs decode`,
+);
