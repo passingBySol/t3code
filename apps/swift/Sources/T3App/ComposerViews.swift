@@ -57,7 +57,18 @@ struct ComposerView: View {
       .padding(.bottom, Zoom.px(8))
       .contentShape(Rectangle())
       .onTapGesture { focused = true }
+<<<<<<< HEAD
       HStack(spacing: Zoom.px(8)) {
+=======
+      // A browser panel element pick (PreviewCapture.swift).
+      .onReceive(NotificationCenter.default.publisher(for: .composerInsert)) { note in
+        let text = note.userInfo?["text"] as? String ?? ""
+        draft += (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + text
+        images += note.userInfo?["images"] as? [ImageDraft] ?? []
+        focused = true
+      }
+      HStack(spacing: 8) {
+>>>>>>> 10a6eae63 (feat(swift): browser panel control, localhost forwarding, view options, profiles, capture and element picking)
         if let settings {
           ComposerControls(
             settings: settings, providers: providers, onModelSelection: onModelSelection,

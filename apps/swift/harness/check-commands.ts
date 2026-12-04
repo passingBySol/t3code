@@ -65,16 +65,24 @@ console.log(`${payloads.length - payloadFailures}/${payloads.length} pull reques
 
 // Preview (browser panel) RPC inputs.
 import {
+  PreviewAdjustInput,
+  PreviewClearProfileInput,
   PreviewCloseInput,
   PreviewListInput,
   PreviewOpenInput,
+  PreviewReportProfilesInput,
   PreviewReportStatusInput,
+  PreviewResizeInput,
 } from "@t3tools/contracts";
 const previewInputs: Record<string, Schema.Top> = {
   "preview.open": PreviewOpenInput,
   "preview.close": PreviewCloseInput,
   "preview.list": PreviewListInput,
   "preview.reportStatus": PreviewReportStatusInput,
+  "preview.resize": PreviewResizeInput,
+  "preview.adjust": PreviewAdjustInput,
+  "preview.reportProfiles": PreviewReportProfilesInput,
+  "preview.clearProfile": PreviewClearProfileInput,
 };
 const previewPayloads = JSON.parse(
   NodeChildProcess.execFileSync(

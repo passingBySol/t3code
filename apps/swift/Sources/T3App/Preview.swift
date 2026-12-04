@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import T3Core
 import T3Net
@@ -7,8 +8,8 @@ import WebKit
 /// every change on `subscribePreviewEvents`; `preview.list` is the baseline.
 /// Tabs without `runtime: "server"` are hosted here in a WKWebView, which
 /// reports its navigation back with `preview.reportStatus`. Server tabs run in
-/// the environment's own browser (where agents drive them through MCP) and
-/// are watched read-only over `/api/preview-stream/ws`.
+/// the environment's own browser (where agents drive them through MCP); this
+/// client watches them over `/api/preview-stream/ws` and can take control.
 @MainActor @Observable
 final class PreviewModel {
   var tabs: [JSON] = []
@@ -16,6 +17,8 @@ final class PreviewModel {
   var error: String?
   /// Bumped when another client or an agent opens a tab, to show the panel.
   var revealCount = 0
+  /// A saved screenshot or recording, offered for Reveal / Copy path.
+  var artifact: URL?
 
   @ObservationIgnored let connection: RpcConnection
   @ObservationIgnored let threadId: String
@@ -25,6 +28,7 @@ final class PreviewModel {
   /// Events that arrive before the list may be newer than it; replayed after.
   @ObservationIgnored private var early: [JSON] = []
   @ObservationIgnored private var browsers: [String: LocalBrowser] = [:]
+  @ObservationIgnored private var capabilities: JSON = .null
 
   init(connection: RpcConnection, threadId: String) {
     self.connection = connection
@@ -32,10 +36,15 @@ final class PreviewModel {
   }
 
   var current: JSON? { tabs.first { $0["tabId"]?.string == selected } }
+  var environmentKey: String { connection.server.httpBase.absoluteString }
 
   func run() async {
     let events = connection.stream("subscribePreviewEvents", payload: [:])
     Task { await relist() }
+    Task {
+      capabilities = (try? await connection.call("server.getConfig", payload: [:]))?["environment"]?["capabilities"] ?? .null
+      if capabilities["serverBrowser"]?.bool == true { await BrowserProfiles.report(to: connection) }
+    }
     do {
       for try await chunk in events { for event in chunk { apply(event) } }
     } catch {
@@ -95,14 +104,26 @@ final class PreviewModel {
         selected = tabId
         revealCount += 1
       }
-      if event["request"]?["hardReload"]?.bool == true { browsers[tabId]?.webView.reloadFromOrigin() }
+      guard let browser = browsers[tabId] else { return }
+      browser.viewport = LocalBrowser.size(of: snapshot["viewport"])
+      // `preview.navigate` from an agent or another client: this host loads it.
+      if event["type"]?.string == "navigated", let url = snapshot["navStatus"]?["url"]?.string, !browser.isShowing(url) {
+        Task { browser.load(await resolve(url)) }
+      }
+      if let request = event["request"] {
+        if let clear = request["clear"]?.string { browser.clear(clear) }
+        if request["hardReload"]?.bool == true { browser.webView.reloadFromOrigin() }
+      }
     }
   }
 
-  func open(_ input: String) async {
-    let url = Preview.normalize(input)
+  /// Server tabs reach the environment's own localhost, so only hosted tabs are forwarded.
+  func open(_ input: String, profileId: String? = nil, runtime: String? = nil) async {
+    var url = Preview.normalize(input)
+    if let normalized = url, runtime == nil { url = await resolve(normalized) }
     do {
-      let snapshot = try await connection.call("preview.open", payload: Preview.open(threadId: threadId, url: url))
+      let snapshot = try await connection.call(
+        "preview.open", payload: Preview.open(threadId: threadId, url: url, profileId: profileId, runtime: runtime))
       selected = snapshot["tabId"]?.string
       error = nil
     } catch {
@@ -111,9 +132,15 @@ final class PreviewModel {
   }
 
   func close(_ tabId: String) async {
+    browsers[tabId]?.stopRecording()
     browsers[tabId] = nil
+    await call("preview.close", Preview.close(threadId: threadId, tabId: tabId))
+  }
+
+  func call(_ method: String, _ payload: JSON) async {
     do {
-      _ = try await connection.call("preview.close", payload: Preview.close(threadId: threadId, tabId: tabId))
+      _ = try await connection.call(method, payload: payload)
+      error = nil
     } catch {
       self.error = "\(error)"
     }
@@ -123,36 +150,178 @@ final class PreviewModel {
   func browser(for tab: JSON) -> LocalBrowser {
     let tabId = tab["tabId"]?.string ?? ""
     if let browser = browsers[tabId] { return browser }
-    let browser = LocalBrowser(url: tab["navStatus"]?["url"]?.string) { [weak self] status, back, forward in
+    let profile = tab["profileId"]?.string ?? BrowserProfiles.defaultId
+    let browser = LocalBrowser(dataStore: BrowserProfiles.dataStore(profile, environment: environmentKey)) {
+      [weak self] status, back, forward in
       guard let self else { return }
       let payload = Preview.reportStatus(
         threadId: self.threadId, tabId: tabId, status: status, canGoBack: back, canGoForward: forward)
       Task { _ = try? await self.connection.call("preview.reportStatus", payload: payload) }
     }
+    browser.resolve = { [weak self] url in await self?.resolve(url) ?? url }
+    browser.viewport = LocalBrowser.size(of: tab["viewport"])
+    if let url = tab["navStatus"]?["url"]?.string { Task { browser.load(await resolve(url)) } }
     browsers[tabId] = browser
     return browser
+  }
+
+  // MARK: Localhost forwarding
+
+  /// A remote environment's loopback URL, rewritten to a local forward of it
+  /// (`planForward`). Local environments and other URLs pass through.
+  func resolve(_ url: String) async -> String {
+    guard Debug.environment["T3_FORCE_PORT_FORWARD"] != nil || !Loopback.isLoopback(connection.server.httpBase.host() ?? ""),
+      capabilities["loopbackTunnel"]?.bool != false, let port = Loopback.port(of: url)
+    else { return url }
+    var forwards = Self.forwards[environmentKey] ?? [:]
+    // Already on one of this environment's local ports.
+    if forwards.values.contains(where: { $0.localPort == port }) { return url }
+    if let forward = forwards[port] { return Loopback.rewrite(url, localPort: forward.localPort) }
+    do {
+      let forward = try await PortForwarder.start(remotePort: port, tunnelURL: tunnelURL(port: port))
+      forwards[port] = forward
+      Self.forwards[environmentKey] = forwards
+      Debug.trace("forwarding \(environmentKey) localhost:\(port) on localhost:\(forward.localPort)")
+      return Loopback.rewrite(url, localPort: forward.localPort)
+    } catch {
+      self.error = "Could not forward localhost:\(port): \(error)"
+      return url
+    }
+  }
+
+  /// Per environment, for the app's lifetime, like the desktop's forwards.
+  private static var forwards: [String: [Int: PortForwarder]] = [:]
+
+  private func tunnelURL(port: Int) -> @Sendable () async throws -> URL {
+    let connection = connection
+    let tickets = TicketCache(connection: connection)
+    return {
+      var components = URLComponents(url: connection.server.httpBase, resolvingAgainstBaseURL: false)!
+      components.scheme = components.scheme == "https" ? "wss" : "ws"
+      components.path = "/api/preview-tunnel"
+      components.queryItems = [
+        URLQueryItem(name: "port", value: String(port)), URLQueryItem(name: "wsTicket", value: try await tickets.ticket()),
+      ]
+      return components.url!
+    }
+  }
+}
+
+/// WebSocket tickets last five minutes; reuse one for four (portForwards.ts).
+actor TicketCache {
+  private let connection: RpcConnection
+  private var cached: (ticket: String, at: Date)?
+  init(connection: RpcConnection) { self.connection = connection }
+
+  func ticket() async throws -> String {
+    if let cached, cached.at.timeIntervalSinceNow > -240 { return cached.ticket }
+    let ticket = try await connection.post("/api/auth/websocket-ticket", body: [:])["ticket"]?.string ?? ""
+    cached = (ticket, Date())
+    return ticket
+  }
+}
+
+
+/// Browser profiles (`browserProfiles` / `browserDefaultProfileId` client
+/// settings). Each persistent profile gets its own website data store per
+/// environment, like the desktop's partitions; Incognito keeps nothing on disk.
+enum BrowserProfiles {
+  static let builtIn: [(id: String, name: String)] = [("default", "Default"), ("incognito", "Incognito")]
+
+  static var user: [(id: String, name: String)] {
+    get {
+      (UserDefaults.standard.array(forKey: "browserProfiles") as? [[String: String]] ?? []).compactMap { record in
+        guard let id = record["id"], let name = record["name"] else { return nil }
+        return (id, name)
+      }
+    }
+    set { UserDefaults.standard.set(newValue.map { ["id": $0.id, "name": $0.name] }, forKey: "browserProfiles") }
+  }
+
+  static var all: [(id: String, name: String)] { builtIn + user }
+
+  static var defaultId: String {
+    get { UserDefaults.standard.string(forKey: "browserDefaultProfileId") ?? "default" }
+    set { UserDefaults.standard.set(newValue, forKey: "browserDefaultProfileId") }
+  }
+
+  @MainActor static func add(name: String) -> String {
+    let id = "profile-" + UUID().uuidString.prefix(8).lowercased()
+    user.append((id, String(name.prefix(48))))
+    return id
+  }
+
+  @MainActor static func remove(_ id: String, environment: String) {
+    user.removeAll { $0.id == id }
+    if defaultId == id { defaultId = "default" }
+    WKWebsiteDataStore.remove(forIdentifier: identifier(id, environment: environment)) { _ in }
+  }
+
+  /// `preview.reportProfiles`, so agents' `profileId` and `preview_status` know them.
+  static func report(to connection: RpcConnection) async {
+    _ = try? await connection.call("preview.reportProfiles", payload: Preview.reportProfiles(user, defaultProfileId: defaultId))
+  }
+
+  @MainActor private static var incognito: [String: WKWebsiteDataStore] = [:]
+
+  @MainActor static func dataStore(_ profileId: String, environment: String) -> WKWebsiteDataStore {
+    if profileId == "incognito" {
+      if let store = incognito[environment] { return store }
+      let store = WKWebsiteDataStore.nonPersistent()
+      incognito[environment] = store
+      return store
+    }
+    return WKWebsiteDataStore(forIdentifier: identifier(profileId, environment: environment))
+  }
+
+  /// Scope like `BrowserSession.ts`: the environment, plus the profile when not default.
+  static func identifier(_ profileId: String, environment: String) -> UUID {
+    let scope = profileId == "default" ? environment : "[\"\(environment)\",\"\(profileId)\"]"
+    var bytes = Array(SHA256.hash(data: Data(scope.utf8)).prefix(16))
+    bytes[6] = (bytes[6] & 0x0F) | 0x40
+    bytes[8] = (bytes[8] & 0x3F) | 0x80
+    return UUID(uuid: (
+      bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+      bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
   }
 }
 
 /// A tab this client hosts. Reports status changes and every failure, like
-/// the desktop's `buildReportInput`, plus late titles.
+/// the desktop's `buildReportInput`, plus late titles. Zoom and appearance stay
+/// local, as on the desktop; the viewport comes from the tab's snapshot.
 @MainActor @Observable
-final class LocalBrowser: NSObject, WKNavigationDelegate {
+final class LocalBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
   var url = ""
   var loading = false
   var canGoBack = false
   var canGoForward = false
+  var zoom: Double = 1 { didSet { webView.pageZoom = zoom } }
+  var appearance = "system" {
+    didSet { webView.appearance = appearance == "system" ? nil : NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua) }
+  }
+  /// Fixed CSS size, or nil to fill the panel.
+  var viewport: CGSize?
+  var picking = false
+  var recording: PageRecorder?
 
-  @ObservationIgnored let webView = WKWebView()
+  @ObservationIgnored let webView: WKWebView
+  @ObservationIgnored var resolve: ((String) async -> String)?
   @ObservationIgnored private let report: (PreviewNavStatus, Bool, Bool) -> Void
   @ObservationIgnored private var last: PreviewNavStatus?
   @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+  @ObservationIgnored var onPick: ((JSON) -> Void)?
 
-  init(url: String?, report: @escaping (PreviewNavStatus, Bool, Bool) -> Void) {
+  init(dataStore: WKWebsiteDataStore, report: @escaping (PreviewNavStatus, Bool, Bool) -> Void) {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = dataStore
+    webView = WKWebView(frame: .zero, configuration: configuration)
     self.report = report
     super.init()
+    configuration.userContentController.add(PickHandler(browser: self), name: ElementPicker.handler)
     webView.navigationDelegate = self
+    webView.uiDelegate = self
     webView.allowsBackForwardNavigationGestures = true
+    webView.allowsMagnification = true
     // Client-side routing (pushState) changes the URL without a navigation,
     // and titles can land after `didFinish`.
     let settled: @Sendable () -> Void = { [weak self] in
@@ -162,7 +331,17 @@ final class LocalBrowser: NSObject, WKNavigationDelegate {
       }
     }
     observations = [webView.observe(\.url) { _, _ in settled() }, webView.observe(\.title) { _, _ in settled() }]
-    if let url { load(url) }
+  }
+
+  static func size(of viewport: JSON?) -> CGSize? {
+    guard let viewport, viewport["_tag"]?.string != "fill", let width = viewport["width"]?.number,
+      let height = viewport["height"]?.number
+    else { return nil }
+    return CGSize(width: width, height: height)
+  }
+
+  func isShowing(_ text: String) -> Bool {
+    [webView.url?.absoluteString, last?.url, url].contains { $0 == text }
   }
 
   func load(_ text: String) {
@@ -170,6 +349,22 @@ final class LocalBrowser: NSObject, WKNavigationDelegate {
     url = normalized
     webView.load(URLRequest(url: target))
   }
+
+  /// The address bar: forwarded first when the environment is remote.
+  func navigate(_ text: String) {
+    guard let normalized = Preview.normalize(text) else { return }
+    Task { load(await resolve?(normalized) ?? normalized) }
+  }
+
+  func clear(_ kind: String) {
+    let types: Set<String> =
+      kind == "cookies"
+      ? [WKWebsiteDataTypeCookies, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage, WKWebsiteDataTypeIndexedDBDatabases]
+      : [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+    webView.configuration.websiteDataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {}
+  }
+
+  func stopRecording() { recording?.stop { _ in } }
 
   private func send(_ status: PreviewNavStatus) {
     url = status.url
@@ -189,7 +384,14 @@ final class LocalBrowser: NSObject, WKNavigationDelegate {
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     guard let url = webView.url?.absoluteString else { return }
     send(.success(url: url, title: webView.title ?? ""))
+    // `T3_PREVIEW_PICK=<selector>` picks that element once, for scripted checks.
+    if let selector = Debug.environment["T3_PREVIEW_PICK"], !scriptedPick {
+      scriptedPick = true
+      picking = true
+      webView.evaluateJavaScript(ElementPicker.script + ";document.querySelector(\(JSON.string(selector).serialized())).click()")
+    }
   }
+  @ObservationIgnored private var scriptedPick = false
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
     failed(error)
@@ -197,6 +399,15 @@ final class LocalBrowser: NSObject, WKNavigationDelegate {
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
     failed(error)
+  }
+
+  /// `target=_blank` links open in the same tab.
+  func webView(
+    _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+    for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+  ) -> WKWebView? {
+    if let url = navigationAction.request.url { webView.load(URLRequest(url: url)) }
+    return nil
   }
 
   private func failed(_ error: Error) {
@@ -209,77 +420,31 @@ final class LocalBrowser: NSObject, WKNavigationDelegate {
   }
 }
 
+/// Holds the browser weakly: the content controller retains its handlers.
+private final class PickHandler: NSObject, WKScriptMessageHandler {
+  weak var browser: LocalBrowser?
+  init(browser: LocalBrowser) { self.browser = browser }
+
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard let data = try? JSONSerialization.data(withJSONObject: message.body), let value = try? JSON.parse(data) else { return }
+    MainActor.assumeIsolated {
+      browser?.picking = false
+      if value["cancelled"]?.bool != true { browser?.onPick?(value) }
+    }
+  }
+}
+
 struct WebViewHost: NSViewRepresentable {
   let webView: WKWebView
   func makeNSView(context: Context) -> WKWebView { webView }
   func updateNSView(_ view: WKWebView, context: Context) {}
 }
 
-/// Read-only viewer of a server tab: JPEG frames, one `ack` per frame
-/// (packages/client-runtime/src/preview/serverBrowserStream.ts).
-@MainActor @Observable
-final class ServerTabStream {
-  var frame: NSImage?
-  var status: String? = "Connecting…"
-  var controller: String?
-
-  func run(connection: RpcConnection, threadId: String, tabId: String) async {
-    var failures = 0
-    while !Task.isCancelled {
-      var closeCode = 0
-      do {
-        // URLSession's upgrade can't be retried with a fresh DPoP proof, so use a ticket like the web.
-        let ticket = try await connection.post("/api/auth/websocket-ticket", body: [:])["ticket"]?.string ?? ""
-        var components = URLComponents(url: connection.server.httpBase, resolvingAgainstBaseURL: false)!
-        components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.path = "/api/preview-stream/ws"
-        components.queryItems = [
-          URLQueryItem(name: "threadId", value: threadId), URLQueryItem(name: "tabId", value: tabId),
-          URLQueryItem(name: "maxWidth", value: "2560"), URLQueryItem(name: "maxHeight", value: "1600"),
-          URLQueryItem(name: "interactive", value: "false"), URLQueryItem(name: "wsTicket", value: ticket),
-        ]
-        let socket = URLSession.shared.webSocketTask(with: components.url!)
-        socket.maximumMessageSize = 32 * 1024 * 1024
-        socket.resume()
-        try await withTaskCancellationHandler {
-          while true {
-            let message: URLSessionWebSocketTask.Message
-            do { message = try await socket.receive() } catch {
-              closeCode = socket.closeCode.rawValue
-              throw error
-            }
-            switch message {
-            case .data(let data):
-              failures = 0
-              frame = NSImage(data: data)
-              status = nil
-              try await socket.send(.string(#"{"type":"ack"}"#))
-            case .string(let text):
-              let value = try? JSON.parse(text)
-              if value?["type"]?.string == "control" { controller = value?["controller"]?.string }
-            @unknown default: break
-            }
-          }
-        } onCancel: {
-          socket.cancel(with: .goingAway, reason: nil)
-        }
-      } catch {
-        if Task.isCancelled { return }
-        if closeCode == 4404 {
-          status = "This tab closed."
-          return
-        }
-        status = closeCode == 4503 ? "The server's browser needs host setup (`npx t3 browser setup`)." : "Reconnecting…"
-        try? await Task.sleep(for: .milliseconds(min(500 << min(failures, 5), 10_000)))
-        failures += 1
-      }
-    }
-  }
-}
-
 struct PreviewPanel: View {
   let model: PreviewModel
   @State private var address = ""
+  @State private var naming = false
+  @State private var profileName = ""
 
   var body: some View {
     VStack(spacing: 0) {
@@ -290,6 +455,7 @@ struct PreviewPanel: View {
               let tab = model.tabs.first { $0["tabId"]?.string == tabId } ?? [:]
               HStack(spacing: 4) {
                 if tab["runtime"]?.string == "server" { Image(systemName: "server.rack").font(.caption2) }
+                if tab["profileId"]?.string == "incognito" { Image(systemName: "eyeglasses").font(.caption2) }
                 Text(Self.label(tab)).lineLimit(1).frame(maxWidth: 140)
                 Button { Task { await model.close(tabId) } } label: { Image(systemName: "xmark").font(.caption2) }
                   .help("Close tab")
@@ -302,7 +468,33 @@ struct PreviewPanel: View {
             }
           }
         }
-        Button { Task { await model.open("") } } label: { Image(systemName: "plus") }.help("New tab")
+        Menu {
+          ForEach(BrowserProfiles.all, id: \.id) { profile in
+            Button("New \(profile.name) tab") { Task { await model.open("", profileId: profile.id) } }
+          }
+          Divider()
+          Picker("Default profile", selection: Binding(get: { BrowserProfiles.defaultId }, set: { BrowserProfiles.defaultId = $0 })) {
+            ForEach(BrowserProfiles.all.filter { $0.id != "incognito" }, id: \.id) { Text($0.name).tag($0.id) }
+          }
+          Button("New profile…") { naming = true }
+          Menu("Remove profile") {
+            ForEach(BrowserProfiles.user, id: \.id) { profile in
+              Button(profile.name) {
+                BrowserProfiles.remove(profile.id, environment: model.environmentKey)
+                Task {
+                  await BrowserProfiles.report(to: model.connection)
+                  _ = try? await model.connection.call("preview.clearProfile", payload: Preview.clearProfile(profile.id))
+                }
+              }
+            }
+          }
+          .disabled(BrowserProfiles.user.isEmpty)
+        } label: {
+          Image(systemName: "plus")
+        } primaryAction: {
+          Task { await model.open("", profileId: BrowserProfiles.defaultId == "default" ? nil : BrowserProfiles.defaultId) }
+        }
+        .menuStyle(.borderlessButton).fixedSize().help("New tab")
       }
       .buttonStyle(.borderless)
       .padding(.horizontal, 8).padding(.vertical, 4)
@@ -311,7 +503,7 @@ struct PreviewPanel: View {
         if tab["runtime"]?.string == "server" {
           ServerTabView(model: model, tab: tab).id(tab["tabId"]?.string)
         } else {
-          LocalTabView(browser: model.browser(for: tab)).id(tab["tabId"]?.string)
+          LocalTabView(model: model, tab: tab, browser: model.browser(for: tab)).id(tab["tabId"]?.string)
         }
       } else {
         HStack {
@@ -324,9 +516,37 @@ struct PreviewPanel: View {
           "No browser tabs", systemImage: "globe",
           description: Text("Open a page here, or ask the agent to open one."))
       }
+      if let artifact = model.artifact {
+        HStack(spacing: 8) {
+          Text("Saved \(artifact.lastPathComponent)").lineLimit(1).truncationMode(.middle)
+          Spacer()
+          Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([artifact]) }
+          Button("Copy path") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(artifact.path, forType: .string)
+          }
+          Button { model.artifact = nil } label: { Image(systemName: "xmark") }
+        }
+        .font(.caption).buttonStyle(.borderless).padding(8).background(.bar)
+      }
       if let error = model.error {
         Text(error).font(.caption).foregroundStyle(.red).lineLimit(3).padding(8)
+          .onTapGesture { model.error = nil }
       }
+    }
+    .alert("New browser profile", isPresented: $naming) {
+      TextField("Name", text: $profileName)
+      Button("Create") {
+        let name = profileName.trimmingCharacters(in: .whitespaces)
+        profileName = ""
+        guard !name.isEmpty else { return }
+        let id = BrowserProfiles.add(name: name)
+        Task {
+          await BrowserProfiles.report(to: model.connection)
+          await model.open("", profileId: id)
+        }
+      }
+      Button("Cancel", role: .cancel) { profileName = "" }
     }
   }
 
@@ -338,9 +558,64 @@ struct PreviewPanel: View {
   }
 }
 
+/// Zoom, appearance and viewport controls shared by both tab kinds.
+struct PreviewViewMenu: View {
+  let zoom: Double
+  let appearance: String
+  let viewport: JSON?
+  let setZoom: (Double) -> Void
+  let setAppearance: (String) -> Void
+  let setViewport: (JSON) -> Void
+  let hardReload: () -> Void
+  let clear: (String) -> Void
+
+  var body: some View {
+    Menu {
+      Section("Zoom \(Int((zoom * 100).rounded()))%") {
+        Button("Zoom In") { step(1) }.disabled(zoom >= Preview.zoomLevels.last!)
+        Button("Zoom Out") { step(-1) }.disabled(zoom <= Preview.zoomLevels.first!)
+        Button("Actual Size") { setZoom(1) }.disabled(zoom == 1)
+      }
+      Picker("Appearance", selection: Binding(get: { appearance }, set: { setAppearance($0) })) {
+        Text("System").tag("system")
+        Text("Light").tag("light")
+        Text("Dark").tag("dark")
+      }
+      Picker("Viewport", selection: Binding(get: { viewport?["presetId"]?.string ?? "fill" }, set: { pick($0) })) {
+        Text("Fill panel").tag("fill")
+        ForEach(Preview.viewportPresets, id: \.id) { preset in
+          Text("\(preset.label) · \(preset.width) × \(preset.height)").tag(preset.id)
+        }
+      }
+      Divider()
+      Button("Hard Reload", action: hardReload)
+      Button("Clear Cookies") { clear("cookies") }
+      Button("Clear Cache") { clear("cache") }
+    } label: {
+      Image(systemName: "ellipsis.circle")
+    }
+    .menuStyle(.borderlessButton).fixedSize().help("View options")
+  }
+
+  private func step(_ direction: Int) {
+    let index = Preview.zoomLevels.firstIndex { $0 >= zoom - 0.001 } ?? 7
+    let next = Preview.zoomLevels[max(0, min(Preview.zoomLevels.count - 1, index + direction))]
+    setZoom(next)
+  }
+
+  private func pick(_ id: String) {
+    let preset = Preview.viewportPresets.first { $0.id == id }
+    setViewport(Preview.viewport(presetId: preset?.id, width: preset?.width ?? 0, height: preset?.height ?? 0))
+  }
+}
+
 private struct LocalTabView: View {
+  let model: PreviewModel
+  let tab: JSON
   let browser: LocalBrowser
   @State private var address = ""
+
+  private var tabId: String { tab["tabId"]?.string ?? "" }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -352,44 +627,72 @@ private struct LocalTabView: View {
         }
         TextField("URL", text: $address)
           .textFieldStyle(.roundedBorder)
-          .onSubmit { browser.load(address) }
+          .onSubmit { browser.navigate(address) }
+        Button { pick() } label: { Image(systemName: "cursorarrow.rays") }
+          .help(browser.picking ? "Picking: click an element, Esc cancels" : "Pick an element for the composer")
+          .foregroundStyle(browser.picking ? Theme.primary : .primary)
+        Button { capture() } label: { Image(systemName: "camera") }.help("Screenshot")
+        Button { record() } label: {
+          Image(systemName: browser.recording == nil ? "record.circle" : "stop.circle.fill")
+            .foregroundStyle(browser.recording == nil ? Color.primary : Color.red)
+        }
+        .help(browser.recording == nil ? "Record" : "Stop recording")
+        PreviewViewMenu(
+          zoom: browser.zoom, appearance: browser.appearance, viewport: tab["viewport"],
+          setZoom: { browser.zoom = $0 }, setAppearance: { browser.appearance = $0 },
+          setViewport: { viewport in
+            browser.viewport = LocalBrowser.size(of: viewport)
+            Task { await model.call("preview.resize", Preview.resize(threadId: model.threadId, tabId: tabId, viewport: viewport)) }
+          },
+          hardReload: { browser.webView.reloadFromOrigin() }, clear: { browser.clear($0) })
       }
       .buttonStyle(.borderless)
       .padding(6)
-      WebViewHost(webView: browser.webView)
+      if let viewport = browser.viewport {
+        ScrollView([.horizontal, .vertical]) {
+          WebViewHost(webView: browser.webView).frame(width: viewport.width, height: viewport.height)
+        }
+        .background(Theme.muted)
+      } else {
+        WebViewHost(webView: browser.webView)
+      }
     }
-    .onAppear { address = browser.url }
+    .onAppear {
+      address = browser.url
+      browser.onPick = { [weak model, weak browser] element in
+        guard let model, let browser else { return }
+        Task { await ElementPicker.deliver(element, from: browser, model: model) }
+      }
+    }
     .onChange(of: browser.url) { address = browser.url }
   }
-}
 
-private struct ServerTabView: View {
-  let model: PreviewModel
-  let tab: JSON
-  @State private var stream = ServerTabStream()
+  private func pick() {
+    if browser.picking {
+      browser.webView.evaluateJavaScript(ElementPicker.cancelScript)
+      browser.picking = false
+    } else {
+      browser.picking = true
+      browser.webView.evaluateJavaScript(ElementPicker.script)
+    }
+  }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 6) {
-        Image(systemName: "server.rack").foregroundStyle(.secondary)
-        Text(tab["navStatus"]?["url"]?.string ?? "").lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-        Spacer()
-        Text(stream.controller == "agent" ? "Agent has control · view only" : "Server browser · view only")
-          .foregroundStyle(.secondary)
-      }
-      .font(.caption)
-      .padding(6)
-      ZStack {
-        Color(nsColor: .windowBackgroundColor)
-        if let frame = stream.frame {
-          Image(nsImage: frame).resizable().interpolation(.high).scaledToFit().frame(minWidth: 0, maxWidth: .infinity)
-        }
-        if let status = stream.status {
-          Text(status).font(.caption).foregroundStyle(.secondary).padding(6).background(.bar, in: .rect(cornerRadius: 6))
-        }
+  private func capture() {
+    browser.webView.takeSnapshot(with: nil) { image, _ in
+      MainActor.assumeIsolated {
+        guard let image, let png = image.png else { return }
+        model.artifact = try? Artifacts.save(png, kind: "screenshot", ext: "png")
       }
     }
-    .task { await stream.run(connection: model.connection, threadId: model.threadId, tabId: tab["tabId"]?.string ?? "") }
+  }
+
+  private func record() {
+    if let recorder = browser.recording {
+      browser.recording = nil
+      recorder.stop { url in MainActor.assumeIsolated { model.artifact = url } }
+    } else {
+      do { browser.recording = try PageRecorder(webView: browser.webView) } catch { model.error = "\(error)" }
+    }
   }
 }
 
@@ -420,10 +723,22 @@ struct PreviewHost: ViewModifier {
       guard let connection else { return }
       let model = PreviewModel(connection: connection, threadId: threadId)
       self.model = model
+      // `T3_PREVIEW_OPEN=<url>` or `server:<url>` opens a tab at launch, for scripted checks.
+      if let url = Debug.environment["T3_PREVIEW_OPEN"] {
+        shown = true
+        let server = url.hasPrefix("server:")
+        Task { await model.open(server ? String(url.dropFirst(7)) : url, runtime: server ? "server" : nil) }
+      }
       await model.run()
     }
     .onChange(of: model?.revealCount) { _, count in
       if (count ?? 0) > 0 { shown = true }
+    }
+    // Terminal links (⌘-click) open here.
+    .onReceive(NotificationCenter.default.publisher(for: .openInPreview)) { note in
+      guard note.userInfo?["threadId"] as? String == threadId, let url = note.userInfo?["url"] as? String, let model else { return }
+      shown = true
+      Task { await model.open(url) }
     }
     // The chat keeps its minimum width, so a narrow window grows to fit the panel instead of clipping the sidebar.
     .onChange(of: shown) { _, shown in

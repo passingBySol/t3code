@@ -294,6 +294,41 @@ if arguments.first == "relay-live", arguments.count == 4 {
   exit(failed ? 1 : 0)
 }
 
+// `t3-parity forward-live <server> <bearer> <port>` forwards the environment's
+// `localhost:<port>` through `/api/preview-tunnel` and fetches through it.
+if arguments.first == "forward-live", arguments.count == 4 {
+  let connection = RpcConnection(server: ServerAddress(httpBase: URL(string: arguments[1])!), bearer: arguments[2])
+  let remotePort = Int(arguments[3])!
+  let forward = try await PortForwarder.start(remotePort: remotePort) {
+    let ticket = try await connection.post("/api/auth/websocket-ticket", body: [:])["ticket"]?.string ?? ""
+    var components = URLComponents(url: connection.server.httpBase, resolvingAgainstBaseURL: false)!
+    components.scheme = components.scheme == "https" ? "wss" : "ws"
+    components.path = "/api/preview-tunnel"
+    components.queryItems = [URLQueryItem(name: "port", value: String(remotePort)), URLQueryItem(name: "wsTicket", value: ticket)]
+    return components.url!
+  }
+  print("forwarding remote \(remotePort) on local \(forward.localPort)")
+  let direct = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(remotePort)/.well-known/t3/environment")!).0
+  var bodies: [Data] = []
+  // Several requests at once: each gets its own tunnel socket.
+  try await withThrowingTaskGroup(of: Data.self) { group in
+    for _ in 0..<4 {
+      group.addTask {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 1
+        return try await URLSession(configuration: config)
+          .data(from: URL(string: "http://localhost:\(forward.localPort)/.well-known/t3/environment")!).0
+      }
+    }
+    for try await body in group { bodies.append(body) }
+  }
+  let ok = bodies.count == 4 && bodies.allSatisfy { $0 == direct } && forward.localPort != remotePort
+  print("\(ok ? "ok  " : "FAIL") 4 concurrent fetches through the tunnel match the direct response (\(direct.count) bytes)")
+  print("Loopback.rewrite: \(Loopback.rewrite("http://0.0.0.0:\(remotePort)/a?b=1", localPort: forward.localPort))")
+  forward.stop()
+  exit(ok ? 0 : 1)
+}
+
 // `T3_PAIRING_URL=x t3-parity clerk-probe` checks the Native API sign-in start
 // against the live T3 Clerk instance, up to the provider page (no account needed).
 // The variable keeps the probe's throwaway client out of the keychain.
