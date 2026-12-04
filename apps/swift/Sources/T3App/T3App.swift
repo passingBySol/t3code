@@ -134,7 +134,8 @@ struct RootView: View {
     }
     var handlers: [String: () -> Bool] = [
       "sidebar.toggle": {
-        columns = columns == .detailOnly ? .all : .detailOnly
+        // Same slide as the toolbar button; a bare assignment snaps.
+        withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
         return true
       },
       "navigation.back": { state.navigate(-1) },
