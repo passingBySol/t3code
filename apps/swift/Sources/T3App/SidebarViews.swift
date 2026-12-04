@@ -4,42 +4,23 @@ import T3Core
 import T3Net
 import UniformTypeIdentifiers
 
-/// Every environment's projects in one list; the bottom bar acts on the
-/// selected environment.
+/// Every environment's projects in one list, laid out like the web sidebar:
+/// search on top, tinted project groups, utility icons in the footer.
 struct ServersSidebar: View {
   let state: AppState
   let addServer: () -> Void
+  @State private var query = ""
 
   var body: some View {
-    List(selection: Binding(get: { state.selectionTag }, set: { state.select(tag: $0) })) {
-      if state.environments.count > 1 {
-        Section("Servers") {
-          ForEach(state.environments, id: \.key) { environment in
-            HStack(spacing: 6) {
-              Image(systemName: "server.rack")
-              Text(state.label(environment)).fontWeight(environment.key == state.current?.key ? .semibold : .regular)
-              Spacer()
-              switch environment.phase {
-              case .live: Circle().fill(.green).frame(width: 6, height: 6)
-              case .failed: Circle().fill(.red).frame(width: 6, height: 6)
-              default: ProgressView().controlSize(.mini)
-              }
-            }
-            .font(.caption)
-            .contentShape(Rectangle())
-            .onTapGesture { state.selectedKey = environment.key }
-            .help("New projects and the footer act on the selected server")
-            .contextMenu {
-              Button("Remove server", role: .destructive) { state.remove(environment) }
-            }
-          }
-        }
-      }
-      SidebarView(state: state)
+    VStack(spacing: 0) {
+      SidebarSearchHeader(state: state, query: $query)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+      SidebarView(state: state, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
-    .listStyle(.sidebar)
+    .background(Theme.sidebar)
     .navigationSplitViewColumnWidth(min: 220, ideal: 280)
-    .safeAreaInset(edge: .bottom) {
+    .safeAreaInset(edge: .bottom, spacing: 0) {
       if let model = state.current { SidebarFooter(model: model, addServer: addServer) }
     }
   }
@@ -79,13 +60,91 @@ struct PairingView: View {
   }
 }
 
+/// SidebarThreadHeader.tsx: the thread title filter plus add-project and new-thread.
+struct SidebarSearchHeader: View {
+  let state: AppState
+  @Binding var query: String
+  @State private var hovered = false
+
+  var body: some View {
+    HStack(spacing: 4) {
+      HStack(spacing: 8) {
+        Image(systemName: "magnifyingglass")
+          .font(.system(size: 14))
+          .foregroundStyle(Theme.mutedForeground.opacity(0.6))
+        // A plain field ignores a styled prompt on macOS, so the muted placeholder is an overlay.
+        TextField("", text: $query)
+          .textFieldStyle(.plain)
+          .font(.system(size: 13, weight: .medium))
+          .overlay(alignment: .leading) {
+            if query.isEmpty {
+              Text("Search").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.mutedForeground)
+                .allowsHitTesting(false)
+            }
+          }
+        if !query.isEmpty {
+          Button { query = "" } label: {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+          }
+          .buttonStyle(.plain)
+          .foregroundStyle(Theme.mutedForeground)
+          .help("Clear search")
+        }
+      }
+      .padding(.horizontal, 8)
+      .frame(height: 32)
+      .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
+      .onHover { hovered = $0 }
+      SidebarIconButton(icon: "folder.badge.plus", label: "Add project", size: 28) {
+        NotificationCenter.default.post(name: .addProject, object: state.current?.key)
+      }
+      SidebarIconButton(icon: "square.and.pencil", label: "New thread", size: 28) {
+        guard let model = state.current else { return }
+        if let project = model.thread?.projectId ?? model.sections.first?.id { model.startDraft(projectId: project) }
+      }
+    }
+  }
+}
+
+/// `SidebarMenuButton size="icon"`: a muted glyph on a hover surface.
+struct SidebarIconButton: View {
+  let icon: String
+  let label: String
+  var size: CGFloat = 32
+  var glyph: LucideGlyph.Kind?
+  let action: () -> Void
+  @State private var hovered = false
+
+  var body: some View {
+    Button(action: action) {
+      Group {
+        if let glyph { LucideGlyph(kind: glyph).icon(size: 16) } else { Image(systemName: icon).font(.system(size: 14)) }
+      }
+        .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground.opacity(0.75))
+        .frame(width: size, height: size)
+        .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hovered = $0 }
+    .help(label)
+    .accessibilityLabel(label)
+  }
+}
+
 enum Shelf { case pinned, active, snoozed, settled }
 
 /// Every environment's projects, grouped across environments; each action goes
 /// to the environment that owns the row or project.
 struct SidebarView: View {
   let state: AppState
-  @State private var expandedSettled: Set<String> = []
+  /// Trimmed title filter; empty shows every thread.
+  let query: String
+  /// "<shelf>|<section>" for shelves toggled away from their default (settled collapsed, working open).
+  @State private var shelfToggles: Set<String> = []
+  @AppStorage("sidebar.collapsedProjects") private var collapsedProjects = ""
+  @AppStorage("sidebar.projectColors") private var projectColors = ""
+  @State private var dropTarget: String?
   @State private var renaming: ThreadRow?
   @State private var renameText = ""
   @State private var deleting: ThreadRow?
@@ -98,57 +157,25 @@ struct SidebarView: View {
   @State private var removingProject: ProjectSection?
 
   var body: some View {
-    Group {
-      ForEach(state.sidebar) { section in
-        let owner = state.environment(section.representative.environment)
-        Section {
-          ForEach(section.pinned) { row($0, .pinned) }
-            .onMove { from, to in move(section.pinned, from: from, to: to, section: section, pinned: true) }
-          if !section.working.isEmpty {
-            Text("Working").font(.caption).foregroundStyle(.secondary)
-            ForEach(section.working) { row($0, .active) }
-          }
-          ForEach(section.active) { row($0, .active) }
-            .onMove(perform: owner?.canReorderActive == true
-              ? { from, to in move(section.active, from: from, to: to, section: section, pinned: false) } : nil)
-          if section.pinned.isEmpty, section.active.isEmpty, section.working.isEmpty {
-            Text("No active threads").font(.callout).foregroundStyle(.tertiary)
-          }
-          ForEach(section.snoozed) { row($0, .snoozed) }
-          if !section.settled.isEmpty {
-            let expanded = expandedSettled.contains(section.id)
-            Button(expanded ? "Settled" : "Settled (\(section.settled.count))") {
-              if expanded { expandedSettled.remove(section.id) } else { expandedSettled.insert(section.id) }
-            }
-            .buttonStyle(.plain)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            if expanded {
-              ForEach(section.settled) { row($0, .settled) }
+    let colors = ProjectTint.decode(projectColors)
+    let collapsed = Set(collapsedProjects.split(separator: "\n").map(String.init))
+    ScrollView {
+      // One shared minute tick for every relative time; rows only repaint when their label changes.
+      TimelineView(.everyMinute) { context in
+        LazyVStack(alignment: .leading, spacing: 6) {
+          if state.environments.count > 1 { servers }
+          ForEach(state.sidebar) { section in
+            if let shown = filtered(section) {
+              group(shown, now: context.date, color: colors[section.id], expanded: !collapsed.contains(section.id))
             }
           }
-        } header: {
-          HStack {
-            Text(section.title)
-            if !section.otherEnvironments.isEmpty {
-              Image(systemName: "server.rack").help("Also on \(section.otherEnvironments.joined(separator: ", "))")
-            }
-            Spacer()
-            Button { owner?.startDraft(projectId: section.representative.projectId) } label: {
-              Image(systemName: "square.and.pencil")
-            }
-            .buttonStyle(.borderless)
-            .help("New thread in \(section.title)")
-          }
-          .contextMenu {
-            Button("New thread") { owner?.startDraft(projectId: section.representative.projectId) }
-            Button("Rename project…") {
-              projectTitle = section.title
-              renamingProject = section
-            }
-            Button("Remove project…", role: .destructive) { removingProject = section }
+          if !query.isEmpty, !state.sidebar.contains(where: { filtered($0) != nil }) {
+            Text("No threads found").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
+              .padding(.horizontal, 10).frame(height: 32)
           }
         }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
       }
     }
     .alert("Add project", isPresented: $addingProject) {
@@ -223,42 +250,175 @@ struct SidebarView: View {
     }
   }
 
-  private func row(_ thread: ThreadRow, _ shelf: Shelf) -> some View {
-    ThreadRowView(thread: thread, icon: shelf == .pinned ? "pin.fill" : shelf == .snoozed ? "moon.zzz" : nil)
-      .tag(thread.id)
-      .contextMenu {
-        Button("Rename…") {
-          renameText = thread.title
-          renaming = thread
-        }
-        Divider()
-        if shelf == .pinned {
-          action("Unpin", .unpin, thread)
-        } else {
-          action("Pin", .pin, thread)
-        }
-        if shelf == .settled {
-          action("Unsettle", .unsettle, thread)
-        } else {
-          action("Settle", .settle, thread)
-        }
-        if shelf == .snoozed {
-          action("Unsnooze", .unsnooze, thread)
-        } else {
-          Menu("Snooze") {
-            action("1 hour", .snooze(until: Date().addingTimeInterval(3600)), thread)
-            action("3 hours", .snooze(until: Date().addingTimeInterval(3 * 3600)), thread)
-            action("Tomorrow morning", .snooze(until: Self.tomorrowMorning()), thread)
+  private var servers: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text("Servers").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.mutedForeground.opacity(0.6))
+        .padding(.horizontal, 8).frame(height: 28)
+      ForEach(state.environments, id: \.key) { environment in
+        HStack(spacing: 6) {
+          Image(systemName: "server.rack").foregroundStyle(Theme.mutedForeground)
+          Text(state.label(environment)).lineLimit(1)
+            .fontWeight(environment.key == state.current?.key ? .semibold : .regular)
+          Spacer(minLength: 0)
+          switch environment.phase {
+          case .live: Circle().fill(Theme.success).frame(width: 6, height: 6)
+          case .failed: Circle().fill(Theme.error).frame(width: 6, height: 6)
+          default: ProgressView().controlSize(.mini)
           }
         }
-        Divider()
-        action("Archive", .archive, thread)
-        Button("Delete…", role: .destructive) { deleting = thread }
+        .font(Theme.Text.xs)
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .contentShape(Rectangle())
+        .onTapGesture { state.selectedKey = environment.key }
+        .help("New projects and the footer act on the selected server")
+        .contextMenu {
+          Button("Remove server", role: .destructive) { state.remove(environment) }
+        }
       }
+    }
+  }
+
+  private func group(_ section: ProjectSection, now: Date, color: UInt32?, expanded: Bool) -> some View {
+    let owner = state.environment(section.representative.environment)
+    let open = expanded || !query.isEmpty
+    let reorders = query.isEmpty
+    let settledOpen = !query.isEmpty || shelfToggles.contains("settled|\(section.id)")
+    let workingOpen = !shelfToggles.contains("working|\(section.id)")
+    return VStack(alignment: .leading, spacing: 1) {
+      ProjectHeader(
+        section: section, expanded: open, color: color,
+        toggle: { toggleProject(section.id) },
+        newThread: { owner?.startDraft(projectId: section.representative.projectId) },
+        setColor: { setColor($0, for: section.id) }
+      )
+      .contextMenu {
+        Button("New thread") { owner?.startDraft(projectId: section.representative.projectId) }
+        Button("Rename project…") {
+          projectTitle = section.title
+          renamingProject = section
+        }
+        Button("Remove project…", role: .destructive) { removingProject = section }
+      }
+      if open {
+        ForEach(section.pinned) { row($0, .pinned, now: now, section: section, siblings: reorders ? section.pinned : nil) }
+        if !section.working.isEmpty {
+          ShelfDivider(label: "Working", count: section.working.count, expanded: workingOpen) {
+            toggleShelf("working|\(section.id)")
+          }
+          if workingOpen {
+            ForEach(section.working) { row($0, .active, now: now, section: section, siblings: nil) }
+          }
+        }
+        let activeSiblings = reorders && owner?.canReorderActive == true ? section.active : nil
+        ForEach(section.active) { row($0, .active, now: now, section: section, siblings: activeSiblings) }
+        if section.pinned.isEmpty, section.active.isEmpty, section.working.isEmpty, query.isEmpty {
+          Text("No active threads").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground.opacity(0.7))
+            .padding(.horizontal, 10).frame(height: 28)
+        }
+        ForEach(section.snoozed) { row($0, .snoozed, now: now, section: section, siblings: nil) }
+        if !section.settled.isEmpty {
+          ShelfDivider(label: "Settled", count: section.settled.count, expanded: settledOpen) {
+            toggleShelf("settled|\(section.id)")
+          }
+          if settledOpen {
+            ForEach(section.settled) { row($0, .settled, now: now, section: section, siblings: nil) }
+          }
+        }
+      }
+    }
+    .padding(.bottom, open ? 4 : 0)
+    .background {
+      if let color {
+        // The web's container tint plus an inset 2px edge, so the color still reads at low opacity.
+        Color(hex: color).opacity(ProjectTint.opacity)
+          .overlay(alignment: .leading) {
+            Color(hex: color).opacity(min(1, ProjectTint.opacity * 2 + 0.35)).frame(width: 2)
+          }
+          .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+      }
+    }
+  }
+
+  private func row(_ thread: ThreadRow, _ shelf: Shelf, now: Date, section: ProjectSection, siblings: [ThreadRow]?)
+    -> some View
+  {
+    ThreadRowView(
+      thread: thread, time: RowTime.label(shelf == .settled ? thread.settledAt : thread.activityAt, now: now),
+      shelf: shelf, active: thread.id == state.selectionTag
+    )
+    .equatable()
+    .onTapGesture { state.select(tag: thread.id) }
+    .overlay(alignment: .top) {
+      if dropTarget == thread.id { Rectangle().fill(Theme.primary).frame(height: 2) }
+    }
+    .draggable(thread.id)
+    .dropDestination(for: String.self) { items, _ in
+      guard let siblings, let dragged = items.first else { return false }
+      return drop(dragged, onto: thread, in: siblings, section: section, pinned: shelf == .pinned)
+    } isTargeted: { targeted in
+      if targeted, siblings != nil { dropTarget = thread.id } else if dropTarget == thread.id { dropTarget = nil }
+    }
+    .contextMenu {
+      Button("Rename…") {
+        renameText = thread.title
+        renaming = thread
+      }
+      Divider()
+      if shelf == .pinned {
+        action("Unpin", .unpin, thread)
+      } else {
+        action("Pin", .pin, thread)
+      }
+      if shelf == .settled {
+        action("Unsettle", .unsettle, thread)
+      } else {
+        action("Settle", .settle, thread)
+      }
+      if shelf == .snoozed {
+        action("Unsnooze", .unsnooze, thread)
+      } else {
+        Menu("Snooze") {
+          action("1 hour", .snooze(until: Date().addingTimeInterval(3600)), thread)
+          action("3 hours", .snooze(until: Date().addingTimeInterval(3 * 3600)), thread)
+          action("Tomorrow morning", .snooze(until: Self.tomorrowMorning()), thread)
+        }
+      }
+      Divider()
+      action("Archive", .archive, thread)
+      Button("Delete…", role: .destructive) { deleting = thread }
+    }
   }
 
   private func action(_ title: String, _ action: ThreadAction, _ thread: ThreadRow) -> some View {
     Button(title) { Task { await state.environment(thread.environment)?.perform(action, threadId: thread.threadId) } }
+  }
+
+  /// The section with only threads whose title matches the query, or nil when none do.
+  private func filtered(_ section: ProjectSection) -> ProjectSection? {
+    guard !query.isEmpty else { return section }
+    let keep = { (rows: [ThreadRow]) in rows.filter { $0.title.localizedCaseInsensitiveContains(query) } }
+    let shown = ProjectSection(
+      id: section.id, title: section.title, representative: section.representative, members: section.members,
+      otherEnvironments: section.otherEnvironments, pinned: keep(section.pinned), working: keep(section.working),
+      active: keep(section.active), snoozed: keep(section.snoozed), settled: keep(section.settled))
+    return shown.threadCount > 0 ? shown : nil
+  }
+
+  private func toggleShelf(_ key: String) {
+    if shelfToggles.contains(key) { shelfToggles.remove(key) } else { shelfToggles.insert(key) }
+  }
+
+  private func toggleProject(_ id: String) {
+    var ids = Set(collapsedProjects.split(separator: "\n").map(String.init))
+    if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
+    collapsedProjects = ids.sorted().joined(separator: "\n")
+  }
+
+  private func setColor(_ color: UInt32?, for id: String) {
+    var colors = ProjectTint.decode(projectColors)
+    colors[id] = color
+    projectColors = ProjectTint.encode(colors)
   }
 
   /// A local server can use this Mac's folder picker; a remote one needs its own path.
@@ -275,6 +435,17 @@ struct SidebarView: View {
     if panel.runModal() == .OK, let url = panel.url {
       Task { await model.addProject(path: url.path, title: nil) }
     }
+  }
+
+  private func drop(_ dragged: String, onto target: ThreadRow, in rows: [ThreadRow], section: ProjectSection, pinned: Bool)
+    -> Bool
+  {
+    dropTarget = nil
+    guard let from = rows.firstIndex(where: { $0.id == dragged }), let to = rows.firstIndex(where: { $0.id == target.id }),
+      from != to
+    else { return false }
+    move(rows, from: [from], to: to > from ? to + 1 : to, section: section, pinned: pinned)
+    return true
   }
 
   /// Order keys live on each environment's threads, so a grouped section
@@ -295,77 +466,241 @@ struct SidebarView: View {
   }
 }
 
+/// SidebarProjectGroup.tsx header: chevron, monogram, name; color and new-thread on hover.
+struct ProjectHeader: View {
+  let section: ProjectSection
+  let expanded: Bool
+  let color: UInt32?
+  let toggle: () -> Void
+  let newThread: () -> Void
+  let setColor: (UInt32?) -> Void
+  @State private var hovered = false
+  @State private var picking = false
+
+  var body: some View {
+    let live = section.pinned.count + section.active.count + section.working.count
+    HStack(spacing: 2) {
+      Button(action: toggle) {
+        HStack(spacing: 6) {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(Theme.mutedForeground.opacity(0.7))
+            .rotationEffect(.degrees(expanded ? 90 : 0))
+            .frame(width: 14)
+          ProjectMonogram(name: section.title)
+          Text(section.title)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Theme.foreground.opacity(hovered ? 1 : 0.85))
+            .lineLimit(1)
+          if !section.otherEnvironments.isEmpty {
+            Image(systemName: "server.rack").font(.system(size: 9)).foregroundStyle(Theme.mutedForeground)
+              .help("Also on \(section.otherEnvironments.joined(separator: ", "))")
+          }
+          Spacer(minLength: 0)
+          if !expanded, live > 0 {
+            Text("\(live)").font(Theme.Text.xs).monospacedDigit()
+              .foregroundStyle(Theme.mutedForeground.opacity(0.7)).padding(.trailing, 4)
+          }
+        }
+        .padding(.leading, 6)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      Group {
+        SidebarIconButton(icon: "paintpalette", label: "Project color", size: 24) { picking = true }
+          .popover(isPresented: $picking, arrowEdge: .bottom) {
+            ProjectColorPanel(name: section.title, color: color, setColor: setColor)
+          }
+        SidebarIconButton(icon: "square.and.pencil", label: "New thread in \(section.title)", size: 24, action: newThread)
+      }
+      .opacity(hovered || picking ? 1 : 0)
+      .allowsHitTesting(hovered || picking)
+    }
+    .padding(.trailing, 4)
+    .frame(height: 32)
+    .onHover { hovered = $0 }
+  }
+}
+
+struct ProjectColorPanel: View {
+  let name: String
+  let color: UInt32?
+  let setColor: (UInt32?) -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+        .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+        .background(
+          Color(hex: color ?? 0x3B82F6).opacity(ProjectTint.opacity), in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
+      HStack(spacing: 6) {
+        ForEach(ProjectTint.presets, id: \.self) { preset in
+          Circle().fill(Color(hex: preset)).frame(width: 20, height: 20)
+            .overlay(Circle().strokeBorder(Theme.foreground.opacity(color == preset ? 0.8 : 0.1), lineWidth: color == preset ? 2 : 1))
+            .contentShape(Circle())
+            .onTapGesture { setColor(preset) }
+            .accessibilityLabel("Use #\(String(preset, radix: 16))")
+        }
+      }
+      Button {
+        setColor(nil)
+      } label: {
+        Label("Clear color", systemImage: "xmark").font(Theme.Text.xs)
+      }
+      .buttonStyle(.plain)
+      .foregroundStyle(Theme.mutedForeground)
+      .disabled(color == nil)
+    }
+    .padding(12)
+    .frame(width: 232)
+  }
+}
+
+/// `CollapsibleSectionHeader` tone "muted": label, hairline, chevron.
+struct ShelfDivider: View {
+  let label: String
+  let count: Int
+  let expanded: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Text(expanded ? label : "\(label) (\(count))")
+        Rectangle().fill(Theme.border.opacity(0.6)).frame(height: 1)
+        Image(systemName: "chevron.down")
+          .font(.system(size: 9, weight: .semibold))
+          .rotationEffect(.degrees(expanded ? 0 : 180))
+      }
+      .font(.system(size: 12, weight: .medium))
+      .foregroundStyle(Theme.mutedForeground.opacity(0.6))
+      .padding(.horizontal, 8)
+      .frame(height: 32)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.horizontal, 2)
+  }
+}
+
 struct SidebarFooter: View {
   let model: AppModel
   let addServer: () -> Void
+  @Environment(\.openSettings) private var openSettings
+  @State private var showingUsage = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       if case .failed(let message) = model.phase {
-        Text(message).font(.caption).foregroundStyle(.red)
+        Text(message).font(Theme.Text.xs).foregroundStyle(Theme.error)
       }
-      HStack {
-        Button { NotificationCenter.default.post(name: .showArchived, object: nil) } label: {
-          Label("Archived", systemImage: "archivebox")
+      HStack(spacing: 0) {
+        SidebarIconButton(icon: "gearshape", label: "Settings") { openSettings() }
+        SidebarIconButton(icon: "", label: "Pull requests", glyph: .pullRequest) {
+          NotificationCenter.default.post(name: .showPullRequests, object: nil)
         }
-        Button { NotificationCenter.default.post(name: .showPullRequests, object: nil) } label: {
-          Label("Pull requests", systemImage: "arrow.triangle.pull")
-        }
+        SidebarIconButton(icon: "", label: "Usage", glyph: .usage) { showingUsage = true }
         Spacer()
-        Button { NotificationCenter.default.post(name: .addProject, object: model.key) } label: {
-          Image(systemName: "folder.badge.plus")
+        SidebarIconButton(icon: "archivebox", label: "Archived threads") {
+          NotificationCenter.default.post(name: .showArchived, object: nil)
         }
-        .help("Add project")
-        Button(action: addServer) { Image(systemName: "server.rack") }.help("Add another server")
+        SidebarIconButton(icon: "server.rack", label: "Add another server", action: addServer)
       }
-      .buttonStyle(.borderless)
     }
     .padding(8)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.bar)
+    .background(Theme.sidebar)
+    .sheet(isPresented: $showingUsage) {
+      VStack(alignment: .trailing) {
+        UsageSettingsView(model: model)
+        Button("Done") { showingUsage = false }.keyboardShortcut(.defaultAction)
+      }
+      .padding()
+      .frame(minWidth: 560, minHeight: 440)
+    }
   }
 }
 
-struct ThreadRowView: View {
+/// Sidebar.tsx compact row: status glyph, title, PR badge, relative time.
+struct ThreadRowView: View, Equatable {
   let thread: ThreadRow
-  var icon: String?
+  let time: String
+  let shelf: Shelf
+  let active: Bool
+  @State private var hovered = false
+
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.thread == rhs.thread && lhs.time == rhs.time && lhs.shelf == rhs.shelf && lhs.active == rhs.active
+  }
 
   var body: some View {
-    HStack(spacing: 6) {
-      if let icon { Image(systemName: icon).font(.caption2).foregroundStyle(.secondary) }
-      Text(thread.title).lineLimit(1).fontWeight(thread.unread ? .semibold : .regular)
-      Spacer(minLength: 0)
+    let recedes = RowStatus.recedes(thread, active: active)
+    let settled = shelf == .settled
+    HStack(spacing: 8) {
+      leading
+      Text(thread.title)
+        .font(.system(size: 13, weight: recedes ? .regular : .medium))
+        .foregroundStyle(titleColor(recedes: recedes))
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if shelf == .pinned {
+        Image(systemName: "pin").font(.system(size: 10)).foregroundStyle(Theme.mutedForeground.opacity(0.65))
+      }
+      if shelf == .snoozed {
+        Image(systemName: "moon.zzz").font(.system(size: 10)).foregroundStyle(Theme.info)
+      }
       if thread.subagents > 0 {
-        Label("\(thread.subagents)", systemImage: "arrow.triangle.branch").font(.caption2)
-          .foregroundStyle(.purple).labelStyle(.titleAndIcon).help("\(thread.subagents) subagents")
+        Label("\(thread.subagents)", systemImage: "arrow.triangle.branch").labelStyle(.titleAndIcon)
+          .font(Theme.Text.xs).monospacedDigit().foregroundStyle(Theme.mutedForeground)
+          .help("\(thread.subagents) subagents")
       }
-      if let color = Self.color(thread) {
-        Circle().fill(color).frame(width: 7, height: 7).help(Self.label(thread))
+      if let pr = thread.pullRequest {
+        HStack(spacing: 2) {
+          if pr.icon == "arrow.triangle.pull" {
+            LucideGlyph(kind: .pullRequest).icon(size: 12)
+          } else {
+            Image(systemName: pr.icon).font(.system(size: 10))
+          }
+          Text(pr.text).font(Theme.Text.xs).monospacedDigit()
+        }
+        .foregroundStyle(pr.color)
       }
+      Text(time)
+        .font(Theme.Text.xs).monospacedDigit()
+        .foregroundStyle(Theme.mutedForeground.opacity(settled && !hovered ? 0.7 : 1))
+        .frame(minWidth: 28, alignment: .trailing)
+    }
+    .padding(.leading, 10)
+    .padding(.trailing, 8)
+    .frame(height: 32)
+    .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
+    .overlay(alignment: .leading) {
+      if active {
+        UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2).fill(Theme.success).frame(width: 4, height: 20)
+      }
+    }
+    .contentShape(Rectangle())
+    .onHover { hovered = $0 }
+  }
+
+  @ViewBuilder private var leading: some View {
+    if let glyph = RowStatus.glyph(thread) {
+      Image(systemName: glyph.icon).font(.system(size: 12, weight: .medium)).foregroundStyle(glyph.color)
+        .frame(width: 14, height: 14).help(glyph.label)
+    } else {
+      Circle().fill(Theme.mutedForeground.opacity(0.35)).frame(width: 4, height: 4).frame(width: 14, height: 14)
     }
   }
 
-  /// Static dots only: continuously repainting indicators cost GPU all day.
-  static func color(_ thread: ThreadRow) -> Color? {
-    switch thread.status {
-    case "working": .blue
-    case "approval", "input": .orange
-    case "failed": .red
-    case "limited": .purple
-    case "waiting": .gray
-    default: thread.unread ? .accentColor : nil
+  /// Sidebar.tsx title tones: "settle" rows (live shelves) and "unsettle" rows (settled shelf).
+  private func titleColor(recedes: Bool) -> Color {
+    if shelf == .settled {
+      if hovered || active || thread.status == "input" { return Theme.foreground }
+      return thread.unread && !recedes ? Theme.mutedForeground : Theme.mutedForeground.opacity(0.7)
     }
-  }
-
-  static func label(_ thread: ThreadRow) -> String {
-    switch thread.status {
-    case "working": "Working"
-    case "approval": "Needs approval"
-    case "input": "Needs your answer"
-    case "failed": "Failed"
-    case "limited": "Usage limit reached"
-    case "waiting": "Waiting"
-    default: "Finished — not viewed yet"
-    }
+    if recedes { return Theme.mutedForeground }
+    if thread.unread || thread.status == "input" { return Theme.foreground }
+    return Theme.foreground.opacity(thread.status == "failed" ? 0.95 : 0.9)
   }
 }

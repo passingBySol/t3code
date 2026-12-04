@@ -52,6 +52,8 @@ struct ProviderOption: Identifiable, Equatable {
   /// Provider skills (`$name`) and slash commands (`/name`) for the composer.
   var skills: [(name: String, detail: String)] = []
   var commands: [(name: String, detail: String)] = []
+  /// `codex`, `claudeAgent`, …; picks the provider mark.
+  var driver = ""
 
   static func == (left: ProviderOption, right: ProviderOption) -> Bool {
     left.id == right.id && left.name == right.name && left.ready == right.ready && left.models == right.models
@@ -70,6 +72,7 @@ struct ProviderOption: Identifiable, Equatable {
         id: id, name: provider["displayName"]?.string ?? id,
         ready: provider["status"]?.string == "ready" && provider["installed"]?.bool != false,
         models: models)
+      option.driver = provider["driver"]?.string ?? ""
       option.skills = (provider["skills"]?.array ?? []).compactMap { skill in
         guard skill["enabled"]?.bool != false, let name = skill["name"]?.string else { return nil }
         return (name, skill["shortDescription"]?.string ?? skill["description"]?.string ?? "")

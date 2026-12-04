@@ -27,6 +27,9 @@ struct TranscriptRow: Identifiable, Equatable {
   let planId: String?
   let runId: String?
   let completed: Bool
+  /// ISO timestamps, for the "Worked for" duration of a folded turn.
+  let startedAt: String?
+  let endedAt: String?
   /// Changes whenever the source item does. SwiftUI diffs rows on every
   /// publish; comparing a streaming message's full text each time would cost
   /// O(length) per row per frame.
@@ -53,6 +56,8 @@ struct TranscriptRow: Identifiable, Equatable {
     planId = item["planId"]?.string
     runId = item["runId"]?.string
     completed = item["status"]?.string == "completed"
+    startedAt = item["startedAt"]?.string ?? item["createdAt"]?.string
+    endedAt = item["completedAt"]?.string ?? item["updatedAt"]?.string
     var hasher = Hasher()
     hasher.combine(item["updatedAt"]?.string)
     hasher.combine(item["status"]?.string)
@@ -160,6 +165,10 @@ struct ThreadRow: Identifiable, Equatable {
   let status: String
   let unread: Bool
   var subagents = 0
+  /// Milliseconds behind the row's relative time: last send, and when it settled.
+  let activityAt: Double?
+  let settledAt: Double?
+  let pullRequest: PullRequestBadge?
 
   init(_ thread: JSON, environment: String, subagents: Int = 0) {
     self.subagents = subagents
@@ -169,6 +178,9 @@ struct ThreadRow: Identifiable, Equatable {
     title = thread["title"]?.string ?? "Untitled"
     status = Sidebar.status(thread)
     unread = Sidebar.isUnread(thread)
+    activityAt = RowTime.activity(thread)
+    settledAt = RowTime.settled(thread)
+    pullRequest = PullRequestBadge(thread)
   }
 }
 
@@ -692,6 +704,10 @@ final class ThreadModel {
   var worktreePath: String?
   var parentThreadId: String?
   var pullRequestLinks: [PullRequestLink] = []
+  var branch: String?
+  var subagents: [SubagentSummary] = []
+  /// `rows` with each finished turn's work folded behind one "Worked for" row.
+  var timeline: [TimelineItem] = []
   /// Side questions by side thread, oldest first (`sideMessages`).
   var sideThreads: [(id: String, messages: [(role: String, text: String)])] = []
   @ObservationIgnored private var loadingHistory = false
@@ -744,6 +760,13 @@ final class ThreadModel {
     guard let projection = state.projection else { return }
     let visible = projection["visibleTurnItems"]?.array ?? []
     let next = visible.compactMap { $0["item"].map(TranscriptRow.init(item:)) }
+    let nextActive = (projection["runs"]?.array ?? []).last {
+      ["preparing", "starting", "running", "waiting"].contains($0["status"]?.string ?? "")
+    }?.id
+    if next != rows || nextActive != activeRunId {
+      let nextTimeline = TimelineItem.build(next, activeRunId: nextActive)
+      if nextTimeline != timeline { timeline = nextTimeline }
+    }
     if next != rows { rows = next }
     Debug.trace("thread \(state.status.rawValue) seq \(JSON.format(state.lastSequence)): \(next.count) rows")
     let nextTitle = projection["thread"]?["title"]?.string ?? ""
@@ -762,9 +785,14 @@ final class ThreadModel {
         let number = Int(link["number"]?.number ?? 0)
         return PullRequestLink(
           title: link["snapshot"]?["title"]?.string ?? "\(repository)#\(number)", url: url, host: host,
-          repository: repository, number: number, state: link["snapshot"]?["state"]?.string)
+          repository: repository, number: number, state: link["snapshot"]?["state"]?.string,
+          checks: link["snapshot"]?["checksState"]?.string)
       }
-    if links.map(\.url) != pullRequestLinks.map(\.url) { pullRequestLinks = links }
+    if links != pullRequestLinks { pullRequestLinks = links }
+    let nextBranch = projection["thread"]?["branch"]?.string
+    if nextBranch != branch { branch = nextBranch }
+    let nextSubagents = SubagentSummary.from(projection)
+    if nextSubagents != subagents { subagents = nextSubagents }
     let nextParent = projection["thread"]?["lineage"]?["parentThreadId"]?.string
     if nextParent != parentThreadId { parentThreadId = nextParent }
     var grouped: [String: [(String, String)]] = [:]
@@ -1272,6 +1300,8 @@ struct PullRequestLink: Equatable, Identifiable {
   let repository: String
   let number: Int
   let state: String?
+  /// Snapshot `checksState`: passing, failing or pending.
+  var checks: String? = nil
   var id: String { "\(host)/\(repository)#\(number)" }
 }
 

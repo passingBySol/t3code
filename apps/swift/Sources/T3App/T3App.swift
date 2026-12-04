@@ -86,7 +86,13 @@ struct RootView: View {
       } detail: {
         if let thread = model.thread {
           ThreadView(
-            model: thread, providers: model.providers, openThread: { model.open(threadId: $0) },
+            model: thread, providers: model.providers,
+            context: ThreadContext(
+              projectTitle: thread.projectId.flatMap { model.project($0)?["title"]?.string } ?? "",
+              environmentLabel: model.label,
+              editors: model.config["availableEditors"]?.array?.compactMap(\.string) ?? [],
+              cwd: thread.worktreePath ?? thread.projectId.flatMap { model.project($0)?["workspaceRoot"]?.string }),
+            openThread: { model.open(threadId: $0) },
             sourceControl: { model.sourceControl(projectId: thread.projectId, threadId: thread.threadId, worktreePath: thread.worktreePath) },
             terminal: { model.terminal(projectId: thread.projectId, threadId: thread.threadId, worktreePath: thread.worktreePath) },
             assist: model.composerAssist(projectId: thread.projectId, cwd: thread.worktreePath)

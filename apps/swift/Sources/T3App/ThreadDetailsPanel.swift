@@ -1,0 +1,246 @@
+import AppKit
+import SwiftUI
+import T3Core
+
+/// What the thread view needs from its environment and project.
+struct ThreadContext {
+  var projectTitle = ""
+  var environmentLabel = ""
+  /// `server.getConfig` `availableEditors`.
+  var editors: [String] = []
+  /// The thread's worktree, else the project folder.
+  var cwd: String?
+}
+
+/// The web's thread details card (ThreadDetailsPanel.tsx): workspace, version
+/// control and lineage sections in one rounded card beside the transcript.
+struct ThreadDetailsPanel: View {
+  let thread: ThreadModel
+  let context: ThreadContext
+  let sourceControl: () -> SourceControlModel?
+  let openThread: (String) -> Void
+  let openChanges: () -> Void
+  @State private var git: SourceControlModel?
+  @State private var showingGit = false
+  @State private var showingSide = false
+  @State private var showingPrevious = false
+  @AppStorage("preferredEditor") private var preferredEditor = ""
+
+  static let width: CGFloat = 280
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      section(separated: false) {
+        DetailsRow(icon: "laptopcomputer", title: context.environmentLabel)
+        if let cwd = context.cwd, let editor {
+          DetailsRow(icon: "arrow.up.forward.app", title: "Open in \(Self.editorLabel(editor))") {
+            Task { try? await thread.connection.call("shell.openInEditor", payload: ["cwd": .string(cwd), "editor": .string(editor)]) }
+          } menu: {
+            ForEach(context.editors, id: \.self) { id in
+              Button(Self.editorLabel(id)) { preferredEditor = id }
+            }
+          }
+        }
+      }
+      section(separated: true) {
+        DetailsRow(icon: "arrow.triangle.branch", title: thread.branch ?? git?.branch ?? "No branch") {
+          showingGit = true
+        }
+        .popover(isPresented: $showingGit) {
+          if let model = sourceControl() { SourceControlView(model: model, thread: thread) }
+        }
+        ForEach(thread.pullRequestLinks) { link in
+          PullRequestDetailsRow(link: link)
+        }
+        DetailsRow(icon: "doc.badge.plus", title: "Changes", action: openChanges, trailing: {
+          if let totals = git?.changeTotals {
+            HStack(spacing: 4) {
+              Text("+\(totals.insertions.formatted())").foregroundStyle(Theme.success)
+              Text("−\(totals.deletions.formatted())").foregroundStyle(Theme.error)
+            }
+            .font(.system(size: 12, design: .monospaced))
+          }
+        })
+        .disabled(thread.checkpoints.isEmpty)
+        DetailsRow(icon: "bubble.left.and.bubble.right", title: "Side questions") { showingSide = true } trailing: {
+          if !thread.sideThreads.isEmpty { Text("\(thread.sideThreads.count)").foregroundStyle(Theme.mutedForeground) }
+        }
+        .popover(isPresented: $showingSide) { SideQuestionsView(thread: thread) }
+      }
+      if thread.parentThreadId != nil || !thread.subagents.isEmpty {
+        lineage
+      }
+    }
+    .frame(width: Self.width)
+    .background(Theme.card, in: RoundedRectangle(cornerRadius: 24))
+    .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.border, lineWidth: 1))
+    .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+    .onAppear {
+      git = sourceControl()
+      git?.start()
+    }
+    .onDisappear { git?.stop() }
+  }
+
+  private var editor: String? {
+    context.editors.contains(preferredEditor) ? preferredEditor : context.editors.first { $0 != "file-manager" } ?? context.editors.first
+  }
+
+  private var lineage: some View {
+    let previous = thread.subagents.filter(\.finished)
+    let failed = previous.filter { $0.status == "failed" }.count
+    let running = thread.subagents.filter { !$0.finished }
+    return section(separated: true) {
+      Text(running.isEmpty ? "Lineage" : "Lineage · \(running.count) running")
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.mutedForeground)
+        .frame(minHeight: 32, alignment: .leading).padding(.horizontal, 6)
+      if let parent = thread.parentThreadId {
+        DetailsRow(icon: "arrow.turn.left.up", title: "Parent thread") { openThread(parent) }
+      }
+      ForEach(running) { agent in agentRow(agent) }
+      if !previous.isEmpty {
+        Button { showingPrevious.toggle() } label: {
+          HStack(spacing: 8) {
+            Text("Previous agents (\(previous.count))")
+            Rectangle().fill(Theme.border).frame(height: 1)
+            if failed > 0 { Text("\(failed) failed").foregroundStyle(Theme.error) }
+            Image(systemName: showingPrevious ? "chevron.up" : "chevron.down").font(.system(size: 10))
+          }
+          .font(.system(size: 12)).foregroundStyle(Theme.mutedForeground)
+          .padding(.horizontal, 6).frame(height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        if showingPrevious { ForEach(previous) { agent in agentRow(agent) } }
+      }
+    }
+  }
+
+  private func agentRow(_ agent: SubagentSummary) -> some View {
+    DetailsRow(
+      icon: agent.status == "failed" ? "exclamationmark.circle" : agent.finished ? "checkmark.circle" : "circle.dotted",
+      title: agent.title
+    ) {
+      if let child = agent.childThreadId { openThread(child) }
+    }
+    .disabled(agent.childThreadId == nil)
+  }
+
+  private func section<Content: View>(separated: Bool, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 0, content: content)
+      .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 10)
+      .overlay(alignment: .top) { if separated { Rectangle().fill(Theme.border.opacity(0.65)).frame(height: 1) } }
+  }
+
+  /// packages/contracts/src/editor.ts labels, for the ids most servers report.
+  static func editorLabel(_ id: String) -> String {
+    let labels = [
+      "cursor": "Cursor", "vscode": "VS Code", "vscode-insiders": "VS Code Insiders", "zed": "Zed",
+      "windsurf": "Windsurf", "file-manager": "Finder", "xcode": "Xcode", "sublime": "Sublime Text",
+    ]
+    return labels[id] ?? id.prefix(1).uppercased() + id.dropFirst()
+  }
+}
+
+/// `THREAD_DETAILS_PANEL_ROW_CLASS`: 32pt tall, 13pt medium text at 80%,
+/// a muted 16pt icon, and a soft fill on hover.
+struct DetailsRow<Trailing: View, Menu: View>: View {
+  let icon: String
+  let title: String
+  var action: (() -> Void)?
+  @ViewBuilder var trailing: Trailing
+  @ViewBuilder var menu: Menu
+  @State private var hovering = false
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Button { action?() } label: {
+        HStack(spacing: 10) {
+          Image(systemName: icon).font(.system(size: 13)).foregroundStyle(Theme.mutedForeground).frame(width: 16)
+          Text(title).lineLimit(1).truncationMode(.tail)
+          Spacer(minLength: 4)
+          trailing
+        }
+        .padding(.horizontal, 10)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .allowsHitTesting(action != nil)
+      if Menu.self != EmptyView.self {
+        Rectangle().fill(Theme.border.opacity(0.65)).frame(width: 1, height: 16)
+        SwiftUI.Menu { menu } label: {
+          Image(systemName: "chevron.down").font(.system(size: 11)).foregroundStyle(Theme.mutedForeground)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .frame(width: 32)
+      }
+    }
+    .font(.system(size: 13, weight: .medium))
+    .foregroundStyle(Theme.foreground.opacity(0.8))
+    .frame(height: 32)
+    .background(hovering ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+    .onHover { hovering = $0 }
+  }
+}
+
+extension DetailsRow where Trailing == EmptyView, Menu == EmptyView {
+  init(icon: String, title: String, action: (() -> Void)? = nil) {
+    self.init(icon: icon, title: title, action: action, trailing: { EmptyView() }, menu: { EmptyView() })
+  }
+}
+
+extension DetailsRow where Menu == EmptyView {
+  init(icon: String, title: String, action: (() -> Void)? = nil, @ViewBuilder trailing: () -> Trailing) {
+    self.init(icon: icon, title: title, action: action, trailing: trailing, menu: { EmptyView() })
+  }
+}
+
+extension DetailsRow where Trailing == EmptyView {
+  init(icon: String, title: String, action: (() -> Void)? = nil, @ViewBuilder menu: () -> Menu) {
+    self.init(icon: icon, title: title, action: action, trailing: { EmptyView() }, menu: menu)
+  }
+}
+
+/// ThreadDetailsPrRow: state-coloured icon, title, then number and checks.
+private struct PullRequestDetailsRow: View {
+  let link: PullRequestLink
+  @State private var hovering = false
+
+  var body: some View {
+    Button {
+      if let url = URL(string: link.url) { NSWorkspace.shared.open(url) }
+    } label: {
+      HStack(alignment: .top, spacing: 10) {
+        Image(systemName: "arrow.triangle.pull").font(.system(size: 13)).foregroundStyle(stateColor).frame(width: 16)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(link.title).lineLimit(1)
+          HStack(spacing: 10) {
+            Text("#\(link.number)")
+            if let checks = link.checks {
+              Label(checks.capitalized, systemImage: PullRequestDetailView.checkIcon(checks))
+                .foregroundStyle(PullRequestDetailView.checkColor(checks))
+            }
+          }
+          .font(.system(size: 12)).foregroundStyle(Theme.mutedForeground)
+        }
+        Spacer(minLength: 0)
+      }
+      .font(.system(size: 13, weight: .medium))
+      .foregroundStyle(Theme.foreground.opacity(0.8))
+      .padding(.horizontal, 10).padding(.vertical, 7)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .background(hovering ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+    .onHover { hovering = $0 }
+    .help(link.url)
+  }
+
+  private var stateColor: Color {
+    switch link.state {
+    case "merged": .purple
+    case "closed": Theme.error
+    default: Theme.success
+    }
+  }
+}

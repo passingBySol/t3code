@@ -1,9 +1,12 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import T3Core
 import T3Net
 import UniformTypeIdentifiers
 
+/// ChatComposer.tsx: a floating card in the transcript lane with the prompt on
+/// top and the model, traits and access pills, attach and send below.
 struct ComposerView: View {
   let settings: ComposerSettings?
   let providers: [ProviderOption]
@@ -21,181 +24,86 @@ struct ComposerView: View {
   @State private var suggestions: [ComposerSuggestion] = []
   @State private var pasteMonitor: Any?
   @Environment(\.keybindings) private var bindings
+  @Environment(\.colorScheme) private var colorScheme
+  @FocusState private var focused: Bool
   @State private var selected = 0
   @State private var corpus: [String] = []
   @State private var showingHistory = false
   @State private var historyQuery = ""
 
+  static let placeholder = "Ask anything, @tag files/folders, $use skills, or / for commands"
+
   private var completion: String? {
     ComposerTokens.activeToken(draft) == nil ? ComposerTokens.completion(corpus, typed: draft) : nil
   }
 
-  private var canSend: Bool {
-    !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty
-  }
+  private var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  private var canSend: Bool { hasText || !images.isEmpty }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      if !images.isEmpty || rejected != nil {
-        ScrollView(.horizontal) {
-          HStack(spacing: 6) {
-            ForEach(images) { image in
-              HStack(spacing: 4) {
-                if image.isImage, let preview = NSImage(data: image.data) {
-                  Image(nsImage: preview).resizable().scaledToFill().frame(width: 28, height: 28)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                }
-                Text(image.name).lineLimit(1).font(.caption)
-                Button { images.removeAll { $0.id == image.id } } label: { Image(systemName: "xmark.circle.fill") }
-                  .buttonStyle(.borderless)
-              }
-              .padding(4)
-              .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-            }
-            if let rejected { Text(rejected).font(.caption).foregroundStyle(.red) }
-          }
+    VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 12) {
+        if !images.isEmpty || rejected != nil { attachmentStrip }
+        editor
+        if let completion {
+          Text("Tab: …\(completion)").font(Theme.Text.xs).foregroundStyle(.tertiary).lineLimit(1)
         }
       }
-      if !suggestions.isEmpty {
-        VStack(alignment: .leading, spacing: 0) {
-          ForEach(Array(suggestions.prefix(8).enumerated()), id: \.element.id) { index, suggestion in
-            Button { accept(suggestion) } label: {
-              HStack {
-                Text(suggestion.label).font(.callout.monospaced()).lineLimit(1)
-                Text(suggestion.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
-              }
-              .padding(.horizontal, 8).padding(.vertical, 3)
-              .background(index == selected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 4))
-            }
-            .buttonStyle(.plain)
-          }
-        }
-        .padding(4)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-      }
-      TextField("Ask anything", text: $draft, axis: .vertical)
-        .textFieldStyle(.plain)
-        .lineLimit(1...10)
-        .onSubmit(send)
-        .onKeyPress(.tab) {
-          if let suggestion = suggestions[safe: selected] {
-            accept(suggestion)
-            return .handled
-          }
-          if let completion {
-            draft += completion
-            return .handled
-          }
-          return .ignored
-        }
-        .onKeyPress(.downArrow) {
-          guard !suggestions.isEmpty else { return .ignored }
-          selected = min(selected + 1, min(suggestions.count, 8) - 1)
-          return .handled
-        }
-        .onKeyPress(.upArrow) {
-          guard !suggestions.isEmpty else { return .ignored }
-          selected = max(selected - 1, 0)
-          return .handled
-        }
-        .onKeyPress(.escape) {
-          guard !suggestions.isEmpty else { return .ignored }
-          suggestions = []
-          return .handled
-        }
-      if let completion {
-        Text("Tab: …\(completion)").font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-      }
-      HStack(spacing: 10) {
-        Button { pickImages() } label: { Image(systemName: "paperclip") }
-          .buttonStyle(.borderless)
-          .help("Attach files or images (or drop or paste them here)")
+      .padding(.horizontal, 16)
+      .padding(.top, 16)
+      .padding(.bottom, 8)
+      .contentShape(Rectangle())
+      .onTapGesture { focused = true }
+      HStack(spacing: 8) {
         if let settings {
-          Menu(settings.label(in: providers)) {
-            ForEach(providers) { provider in
-              Menu(provider.ready ? provider.name : "\(provider.name) (unavailable)") {
-                ForEach(provider.models) { model in
-                  Button {
-                    onModelSelection(["instanceId": .string(provider.id), "model": .string(model.id)])
-                  } label: {
-                    if provider.id == settings.instanceId, model.id == settings.model {
-                      Label(model.name, systemImage: "checkmark")
-                    } else {
-                      Text(model.name)
-                    }
-                  }
-                }
-              }
-              .disabled(!provider.ready)
-            }
-          }
-          .menuStyle(.borderlessButton)
-          .fixedSize()
-          let descriptors = settings.descriptors(in: providers)
-          if !descriptors.isEmpty {
-            Menu {
-              ForEach(descriptors) { descriptor in
-                if let choices = descriptor.choices {
-                  Picker(
-                    descriptor.label,
-                    selection: Binding(
-                      get: { settings.value(of: descriptor).string ?? "" },
-                      set: { onModelSelection(settings.setting(option: descriptor.id, to: .string($0))) })
-                  ) {
-                    ForEach(choices, id: \.id) { Text($0.label).tag($0.id) }
-                  }
-                } else {
-                  Toggle(
-                    descriptor.label,
-                    isOn: Binding(
-                      get: { settings.value(of: descriptor).bool ?? false },
-                      set: { onModelSelection(settings.setting(option: descriptor.id, to: .bool($0))) }))
-                }
-              }
-            } label: {
-              Image(systemName: "slider.horizontal.3")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Model options")
-          }
-          Picker("Access", selection: Binding(get: { settings.runtimeMode }, set: onRuntimeMode)) {
-            ForEach(ComposerSettings.runtimeModes, id: \.id) { Text($0.label).tag($0.id) }
-          }
-          .pickerStyle(.menu)
-          .labelsHidden()
-          .fixedSize()
-          Toggle(
-            "Plan",
-            isOn: Binding(
-              get: { settings.interactionMode == "plan" },
-              set: { onInteractionMode($0 ? "plan" : "default") })
+          ComposerControls(
+            settings: settings, providers: providers, onModelSelection: onModelSelection,
+            onRuntimeMode: onRuntimeMode, onInteractionMode: onInteractionMode
           )
-          .toggleStyle(.button)
+          .equatable()
         }
-        Spacer()
-        if running {
-          Button("Stop", action: onStop).help("Stop (Thread menu)")
-          if let onQueue {
-            Button("Queue") {
-              let text = draft
-              guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-              draft = ""
-              onQueue(text)
-            }
-            .keyboardShortcut(.return, modifiers: [.command, .option])
-            .help("Send after the current turn (⌥⌘↩)")
-            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          }
+        Spacer(minLength: 0)
+        Button { pickImages() } label: {
+          Image(systemName: "paperclip").font(.system(size: 14))
         }
-        Button("Send", action: send)
-          .keyboardShortcut(.return, modifiers: .command)
-          .disabled(!canSend)
+        .buttonStyle(ComposerIconStyle())
+        .help("Attach files or images (or drop or paste them here)")
+        primaryAction
       }
-      .controlSize(.small)
+      .padding(.leading, 8)
+      .padding(.trailing, 16)
+      .padding(.bottom, 16)
     }
-    .padding(12)
+    .background {
+      RoundedRectangle(cornerRadius: 24, style: .continuous)
+        .fill(Theme.card)
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.1), radius: 14, y: 8)
+    }
+    .overlay {
+      RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.composerOutline)
+    }
+    .overlay(alignment: .topLeading) {
+      if !suggestions.isEmpty {
+        suggestionMenu.alignmentGuide(.top) { $0[.bottom] + 8 }
+      }
+    }
+    .frame(maxWidth: Theme.chatContentMaxWidth)
+    .padding(.horizontal, 16)
+    .padding(.top, 4)
+    .padding(.bottom, 12)
+    .frame(maxWidth: .infinity)
+    .background {
+      if running, let onQueue {
+        Button("") {
+          guard hasText else { return }
+          let text = draft
+          draft = ""
+          onQueue(text)
+        }
+        .keyboardShortcut(.return, modifiers: [.command, .option])
+        .hidden()
+      }
+    }
     .task(id: draft) { await updateSuggestions() }
     .onAppear {
       pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -236,6 +144,105 @@ struct ComposerView: View {
         }
       }
       return true
+    }
+  }
+
+  private var editor: some View {
+    // macOS draws a TextField prompt in the primary color, so the placeholder is an overlay.
+    TextField("Message", text: $draft, prompt: Text(""), axis: .vertical)
+      .textFieldStyle(.plain)
+      .overlay(alignment: .topLeading) {
+        if draft.isEmpty {
+          Text(Self.placeholder).font(Theme.Text.base).foregroundStyle(Theme.mutedForeground).allowsHitTesting(false)
+        }
+      }
+      .font(Theme.Text.base)
+      .lineSpacing(5)
+      .lineLimit(3...10)
+      .focused($focused)
+      .onSubmit(send)
+      .onKeyPress(.tab) {
+        if let suggestion = suggestions[safe: selected] {
+          accept(suggestion)
+          return .handled
+        }
+        if let completion {
+          draft += completion
+          return .handled
+        }
+        return .ignored
+      }
+      .onKeyPress(.downArrow) {
+        guard !suggestions.isEmpty else { return .ignored }
+        selected = min(selected + 1, min(suggestions.count, 8) - 1)
+        return .handled
+      }
+      .onKeyPress(.upArrow) {
+        guard !suggestions.isEmpty else { return .ignored }
+        selected = max(selected - 1, 0)
+        return .handled
+      }
+      .onKeyPress(.escape) {
+        guard !suggestions.isEmpty else { return .ignored }
+        suggestions = []
+        return .handled
+      }
+  }
+
+  private var attachmentStrip: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(images) { image in
+          DraftAttachmentView(draft: image) { images.removeAll { $0.id == image.id } }
+        }
+        if let rejected { Text(rejected).font(Theme.Text.xs).foregroundStyle(Theme.error) }
+      }
+    }
+  }
+
+  /// ComposerCommandMenu.tsx: floats above the card.
+  private var suggestionMenu: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(suggestions.prefix(8).enumerated()), id: \.element.id) { index, suggestion in
+        Button { accept(suggestion) } label: {
+          HStack(spacing: 8) {
+            Text(suggestion.label).font(Theme.Text.sm).foregroundStyle(Theme.foreground).lineLimit(1)
+            Text(suggestion.detail).font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground).lineLimit(1)
+            Spacer(minLength: 0)
+          }
+          .padding(.horizontal, 8)
+          .frame(height: 28)
+          .background(index == selected ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(4)
+    .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius + 2, style: .continuous))
+    .overlay {
+      RoundedRectangle(cornerRadius: Theme.radius + 2, style: .continuous).strokeBorder(Theme.border)
+    }
+    .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+  }
+
+  /// ComposerPrimaryActions.tsx: stop while running with nothing typed, else
+  /// send (or steer while running).
+  @ViewBuilder private var primaryAction: some View {
+    if running, !canSend {
+      Button(action: onStop) {
+        RoundedRectangle(cornerRadius: 1.5).frame(width: 8, height: 8)
+      }
+      .buttonStyle(ComposerCircleStyle(fill: Theme.error))
+      .help("Interrupt")
+    } else {
+      Button(action: send) {
+        Image(systemName: running ? "arrow.turn.up.right" : "arrow.up").font(.system(size: 13, weight: .bold))
+      }
+      .buttonStyle(ComposerCircleStyle(fill: Theme.primary))
+      .keyboardShortcut(.return, modifiers: .command)
+      .disabled(!canSend)
+      .help(running ? (onQueue == nil ? "Steer" : "Steer (⌥⌘↩ queues instead)") : "Send (⌘↩)")
     }
   }
 
@@ -324,6 +331,294 @@ struct ComposerView: View {
   }
 }
 
+/// The footer pills. Equatable on the values only, so typing in the prompt
+/// does not rebuild the menus.
+private struct ComposerControls: View, @MainActor Equatable {
+  let settings: ComposerSettings
+  let providers: [ProviderOption]
+  let onModelSelection: (JSON) -> Void
+  let onRuntimeMode: (String) -> Void
+  let onInteractionMode: (String) -> Void
+
+  /// runtimeModeConfig.ts
+  static let accessModes: [(id: String, label: String, icon: String, detail: String)] = [
+    ("approval-required", "Supervised", "lock", "Ask before commands and file changes."),
+    ("auto-accept-edits", "Auto-accept edits", "pencil.line", "Auto-approve edits, ask before other actions."),
+    ("auto", "Auto", "sparkles", "Supported providers approve routine actions; others still ask."),
+    ("full-access", "Full access", "lock.open", "Allow commands and edits without prompts."),
+  ]
+
+  static func == (left: Self, right: Self) -> Bool {
+    left.settings == right.settings && left.providers == right.providers
+  }
+
+  var body: some View {
+    let provider = providers.first { $0.id == settings.instanceId }
+    let descriptors = settings.descriptors(in: providers)
+    let access = Self.accessModes.first { $0.id == settings.runtimeMode } ?? Self.accessModes[0]
+    let plan = settings.interactionMode == "plan"
+    HStack(spacing: 4) {
+      Menu {
+        ForEach(providers) { provider in
+          Menu(provider.ready ? provider.name : "\(provider.name) (unavailable)") {
+            ForEach(provider.models) { model in
+              Button {
+                onModelSelection(["instanceId": .string(provider.id), "model": .string(model.id)])
+              } label: {
+                if provider.id == settings.instanceId, model.id == settings.model {
+                  Label(model.name, systemImage: "checkmark")
+                } else {
+                  Text(model.name)
+                }
+              }
+            }
+          }
+          .disabled(!provider.ready)
+        }
+      } label: {
+        PillLabel(title: settings.label(in: providers)) { ProviderMarkView(driver: provider?.driver ?? "") }
+      }
+      .composerPill()
+      .help("Model")
+      if !descriptors.isEmpty {
+        separator
+        Menu {
+          ForEach(descriptors) { descriptor in
+            if let choices = descriptor.choices {
+              Picker(
+                descriptor.label,
+                selection: Binding(
+                  get: { settings.value(of: descriptor).string ?? "" },
+                  set: { onModelSelection(settings.setting(option: descriptor.id, to: .string($0))) })
+              ) {
+                ForEach(choices, id: \.id) { Text($0.label).tag($0.id) }
+              }
+            } else {
+              Toggle(
+                descriptor.label,
+                isOn: Binding(
+                  get: { settings.value(of: descriptor).bool ?? false },
+                  set: { onModelSelection(settings.setting(option: descriptor.id, to: .bool($0))) }))
+            }
+          }
+        } label: {
+          PillLabel(title: traitsLabel(descriptors)) { Image(systemName: "brain") }
+        }
+        .composerPill()
+        .help("Model options")
+      }
+      separator
+      Menu {
+        Picker("Access", selection: Binding(get: { settings.runtimeMode }, set: { onRuntimeMode($0) })) {
+          ForEach(Self.accessModes, id: \.id) { mode in
+            Label(mode.label, systemImage: mode.icon).tag(mode.id)
+          }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+      } label: {
+        PillLabel(title: access.label) { Image(systemName: access.icon) }
+      }
+      .composerPill()
+      .help(access.detail)
+      separator
+      Button { onInteractionMode(plan ? "default" : "plan") } label: {
+        HStack(spacing: 6) {
+          Image(systemName: plan ? "pencil.and.ruler" : "hammer").font(.system(size: 13))
+          Text(plan ? "Plan" : "Build")
+        }
+      }
+      .buttonStyle(ComposerPillStyle(active: plan))
+      .help(plan ? "Plan mode — click to return to normal build mode" : "Default mode — click to enter plan mode")
+    }
+    .fixedSize()
+  }
+
+  private var separator: some View {
+    Rectangle().fill(Theme.border).frame(width: 1, height: 16).padding(.horizontal, 2)
+  }
+
+  /// modelTraits.ts `buildTraitsTriggerDisplay`: selected labels joined by
+  /// " · ", with fast mode folded into the first label.
+  private func traitsLabel(_ descriptors: [ProviderOption.OptionDescriptor]) -> String {
+    var labels: [String] = []
+    var fast: Bool?
+    for descriptor in descriptors {
+      let value = settings.value(of: descriptor)
+      if let choices = descriptor.choices {
+        labels.append(choices.first { $0.id == value.string }?.label ?? value.string ?? "")
+      } else if descriptor.id == "fastMode" {
+        fast = value.bool == true
+      } else {
+        labels.append("\(descriptor.label) \(value.bool == true ? "On" : "Off")")
+      }
+    }
+    labels.removeAll(where: \.isEmpty)
+    if fast == true {
+      if labels.isEmpty { labels.append("Fast") } else { labels[0] += " Fast" }
+    }
+    return labels.isEmpty ? (fast == nil ? "Options" : "Normal") : labels.joined(separator: " · ")
+  }
+}
+
+private struct PillLabel<Icon: View>: View {
+  let title: String
+  @ViewBuilder let icon: Icon
+
+  var body: some View {
+    HStack(spacing: 6) {
+      icon.font(.system(size: 13)).frame(width: 16, height: 16)
+      Text(title).lineLimit(1)
+      Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.mutedForeground)
+    }
+  }
+}
+
+extension View {
+  fileprivate func composerPill() -> some View {
+    menuStyle(.button).buttonStyle(ComposerPillStyle()).menuIndicator(.hidden).fixedSize()
+  }
+}
+
+/// ComposerControl.tsx (size sm): 28 pt, muted label, accent fill on hover.
+struct ComposerPillStyle: ButtonStyle {
+  var active = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    PillBody(configuration: configuration, active: active)
+  }
+
+  private struct PillBody: View {
+    let configuration: Configuration
+    let active: Bool
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+      let lit = hovering || active || configuration.isPressed
+      configuration.label
+        .font(Theme.Text.sm.weight(.medium))
+        .foregroundStyle(lit ? Theme.foreground : Theme.mutedForeground)
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(lit ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Rectangle())
+        .opacity(enabled ? 1 : 0.64)
+        .onHover { hovering = $0 }
+    }
+  }
+}
+
+/// Ghost `icon-sm` button: 28 pt square, accent fill on hover.
+struct ComposerIconStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View { IconBody(configuration: configuration) }
+
+  private struct IconBody: View {
+    let configuration: Configuration
+    @State private var hovering = false
+
+    var body: some View {
+      configuration.label
+        .foregroundStyle(hovering ? Theme.foreground : Theme.mutedForeground)
+        .frame(width: 28, height: 28)
+        .background(hovering || configuration.isPressed ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+    }
+  }
+}
+
+/// The round send / stop button.
+struct ComposerCircleStyle: ButtonStyle {
+  let fill: Color
+  @Environment(\.isEnabled) private var enabled
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .foregroundStyle(.white)
+      .frame(width: 32, height: 32)
+      .background(fill.opacity(configuration.isPressed ? 0.85 : 1), in: Circle())
+      .shadow(color: fill.opacity(enabled ? 0.24 : 0), radius: 1, y: 1)
+      .opacity(enabled ? 1 : 0.64)
+      .contentShape(Circle())
+  }
+}
+
+struct ProviderMarkView: View {
+  let driver: String
+
+  var body: some View {
+    switch driver {
+    case "claudeAgent":
+      if let image = ProviderMark.claude { Image(nsImage: image).resizable().scaledToFit() }
+    case "codex":
+      if let image = ProviderMark.openAI {
+        Image(nsImage: image).renderingMode(.template).resizable().scaledToFit().foregroundStyle(Theme.foreground)
+      }
+    default:
+      Image(systemName: "cpu")
+    }
+  }
+}
+
+/// A picked image (64 pt thumbnail) or file (chip) before sending.
+private struct DraftAttachmentView: View {
+  let draft: ImageDraft
+  let onRemove: () -> Void
+  @State private var thumbnail: NSImage?
+
+  var body: some View {
+    if draft.isImage {
+      ZStack {
+        Theme.muted
+        if let thumbnail { Image(nsImage: thumbnail).resizable().scaledToFill() }
+      }
+      .frame(width: 64, height: 64)
+      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+      .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.border) }
+      .overlay(alignment: .topTrailing) { removeButton.padding(4) }
+      .help(draft.name)
+      .task(id: draft.id) { thumbnail = Self.thumbnail(draft.data) }
+    } else {
+      HStack(spacing: 6) {
+        Image(systemName: "doc").foregroundStyle(Theme.mutedForeground)
+        Text(draft.name).foregroundStyle(Theme.foreground).lineLimit(1)
+        Text(draft.data.count.formatted(.byteCount(style: .file))).font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground)
+        removeButton
+      }
+      .font(Theme.Text.xs)
+      .padding(.leading, 8)
+      .padding(.trailing, 4)
+      .frame(height: 28)
+      .overlay { RoundedRectangle(cornerRadius: Theme.radiusSmall).strokeBorder(Theme.border) }
+    }
+  }
+
+  private var removeButton: some View {
+    Button(action: onRemove) {
+      Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
+        .frame(width: 18, height: 18)
+        .background(.black.opacity(0.6), in: Circle())
+    }
+    .buttonStyle(.plain)
+    .help("Remove \(draft.name)")
+  }
+
+  /// Decodes a small thumbnail once instead of the full image on every render.
+  static func thumbnail(_ data: Data) -> NSImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+      let image = CGImageSourceCreateThumbnailAtIndex(
+        source, 0,
+        [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceThumbnailMaxPixelSize: 128,
+        ] as CFDictionary)
+    else { return nil }
+    return NSImage(cgImage: image, size: .zero)
+  }
+}
+
 struct PendingRequestView: View {
   let request: PendingRequest
   let thread: ThreadModel
@@ -334,8 +629,9 @@ struct PendingRequestView: View {
     VStack(alignment: .leading, spacing: 10) {
       switch request.kind {
       case .approval(let kind, let prompt, let options):
-        Label(Self.title(kind), systemImage: "hand.raised").font(.headline)
-        Text(prompt).font(.callout.monospaced()).textSelection(.enabled).lineLimit(12)
+        Label(Self.title(kind), systemImage: "shield").font(Theme.Text.sm.weight(.semibold))
+          .labelStyle(TintedIconLabel(tint: Theme.warning))
+        Text(prompt).font(Theme.Text.mono).textSelection(.enabled).lineLimit(12)
         HStack {
           ForEach(options) { option in
             Button(option.label) { Task { await thread.respond(to: request.id, decision: option.decision) } }
@@ -344,11 +640,12 @@ struct PendingRequestView: View {
           }
         }
       case .input(let questions):
-        Label("The agent has a question", systemImage: "questionmark.bubble").font(.headline)
+        Label("The agent has a question", systemImage: "questionmark.bubble").font(Theme.Text.sm.weight(.semibold))
+          .labelStyle(TintedIconLabel(tint: Theme.warning))
         ForEach(questions) { question in
           VStack(alignment: .leading, spacing: 6) {
-            Text(question.header).font(.subheadline.bold())
-            Text(question.question).font(.callout)
+            Text(question.header).font(Theme.Text.sm.weight(.semibold))
+            Text(question.question)
             ForEach(question.options) { option in
               Toggle(isOn: binding(question, option.value)) {
                 VStack(alignment: .leading) {
@@ -374,11 +671,9 @@ struct PendingRequestView: View {
         }
       }
     }
+    .font(Theme.Text.sm)
     .padding(12)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-    .padding(.horizontal, 12)
-    .padding(.top, 8)
+    .composerDrawer(tint: Theme.warning)
   }
 
   static func title(_ kind: String) -> String {
@@ -437,8 +732,8 @@ struct QueueView: View {
     let queue = thread.queue
     VStack(alignment: .leading, spacing: 6) {
       HStack {
-        Label("Queued (\(queue.queued.count))", systemImage: "text.line.last.and.arrowtriangle.forward")
-          .font(.subheadline.bold())
+        Label("Queued", systemImage: "list.bullet").foregroundStyle(Theme.mutedForeground)
+        Text("\(queue.queued.count)").fontWeight(.medium).foregroundStyle(Theme.mutedForeground).monospacedDigit()
         Spacer()
         if queue.isHeld {
           Text("Paused").foregroundStyle(.orange).font(.caption)
@@ -487,13 +782,42 @@ struct QueueView: View {
           }
         }
         .buttonStyle(.borderless)
-        .font(.callout)
+        .foregroundStyle(Theme.foreground.opacity(0.8))
       }
     }
-    .padding(10)
-    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+    .font(Theme.Text.xs)
     .padding(.horizontal, 12)
-    .padding(.top, 8)
+    .padding(.vertical, 8)
+    .composerDrawer()
+  }
+}
+
+/// ComposerBanner.tsx attached surface: a tab inset from the card's sides
+/// that sits on the composer's top edge.
+extension View {
+  func composerDrawer(tint: Color? = nil) -> some View {
+    let shape = UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16, style: .continuous)
+    return frame(maxWidth: .infinity, alignment: .leading)
+      .background {
+        shape.fill(Theme.card)
+        if let tint { shape.fill(tint.opacity(0.08)) }
+      }
+      .overlay { shape.strokeBorder(tint.map { $0.opacity(0.28) } ?? Theme.composerOutline) }
+      .frame(maxWidth: Theme.chatContentMaxWidth - 44)
+      .padding(.horizontal, 16)
+      .padding(.top, 8)
+      .frame(maxWidth: .infinity)
+  }
+}
+
+private struct TintedIconLabel: LabelStyle {
+  let tint: Color
+
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(spacing: 8) {
+      configuration.icon.foregroundStyle(tint)
+      configuration.title
+    }
   }
 }
 

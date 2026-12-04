@@ -18,11 +18,22 @@ enum Theme {
   static let warning = Color(hex: 0xF59E0B)
   static let info = Color(hex: 0x3B82F6)
   static let error = adaptive(light: 0xEF4444, dark: 0xF15A5A)
+  /// `--sidebar-row-hover`. Light uses zinc-100: the web's zinc-25 assumes a
+  /// glass sidebar and is invisible on the opaque zinc-50 one.
+  static let sidebarRowHover = adaptive(light: 0xF4F4F5, dark: 0x1A1A1A)
 
   /// `--radius` and the derived `rounded-*` sizes.
   static let radius: CGFloat = 10
   static let radiusSmall: CGFloat = 6
   static let radiusLarge: CGFloat = 14
+
+  /// `--chat-content-max-width` (46rem): the transcript and composer lane.
+  static let chatContentMaxWidth: CGFloat = 736
+  /// `--chat-composer-outline`: black 8% in light, white 5% in dark.
+  static let composerOutline = Color(nsColor: NSColor(name: nil) { appearance in
+    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+      ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.08)
+  })
 
   /// Tailwind text sizes the web uses (`text-xs` … `text-base`).
   enum Text {

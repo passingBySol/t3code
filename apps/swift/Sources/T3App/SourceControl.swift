@@ -17,6 +17,8 @@ final class SourceControlModel {
   var branch: String?
   var isRepo = true
   var files: [File] = []
+  /// Branch changes against its base when known, else the working tree (GitActionsControl `changesTotals`).
+  var changeTotals: (insertions: Int, deletions: Int)?
   var ahead = 0
   var behind = 0
   var hasUpstream = false
@@ -61,6 +63,9 @@ final class SourceControlModel {
   private func applyLocal(_ local: JSON) {
     isRepo = local["isRepo"]?.bool ?? false
     branch = local["refName"]?.string
+    if let totals = local["branchChanges"] ?? local["workingTree"] {
+      changeTotals = (Int(totals["insertions"]?.number ?? 0), Int(totals["deletions"]?.number ?? 0))
+    }
     files = (local["workingTree"]?["files"]?.array ?? []).compactMap { file in
       file["path"]?.string.map {
         File(path: $0, insertions: Int(file["insertions"]?.number ?? 0), deletions: Int(file["deletions"]?.number ?? 0))

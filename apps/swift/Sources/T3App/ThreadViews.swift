@@ -7,126 +7,99 @@ import UniformTypeIdentifiers
 struct ThreadView: View {
   let model: ThreadModel
   let providers: [ProviderOption]
+  var context = ThreadContext()
   var openThread: (String) -> Void = { _ in }
   var sourceControl: () -> SourceControlModel? = { nil }
   var terminal: () -> TerminalModel? = { nil }
   @State private var shell: TerminalModel?
   @State private var showingPreview = false
   var assist = ComposerAssist()
-  @State private var showingSide = false
+  @AppStorage("threadDetailsShown") private var showingDetails = true
   @Environment(\.keybindings) private var bindings
-  @State private var git: SourceControlModel?
   @State private var finding = false
   @State private var findQuery = ""
   @State private var found = ThreadModel.FindResult()
-  /// Rows rendered from the end. A bottom-anchored LazyVStack measures every
-  /// row above the viewport, so long threads open in time proportional to
-  /// their length; a window keeps that work constant.
+  /// Timeline items rendered from the end. A bottom-anchored LazyVStack
+  /// measures every row above the viewport, so long threads open in time
+  /// proportional to their length; a window keeps that work constant.
   @State private var window = ThreadView.page
   /// Follow streamed growth only while the reader is at the bottom, so scrolling
   /// up to read earlier output is never yanked back down.
   @State private var atBottom = true
   @State private var diffTarget: DiffTarget?
   @State private var restoring: (checkpointId: String, files: Bool)?
+  /// Folded turns the reader opened. Closed folds never build their rows.
+  @State private var expanded: Set<String> = []
+  @State private var width: CGFloat = 0
 
   static let page = Int(ProcessInfo.processInfo.environment["T3_WINDOW"] ?? "") ?? 60
 
+  private var items: [TimelineItem] {
+    let window = model.timeline.suffix(window)
+    guard !expanded.isEmpty else { return Array(window) }
+    return window.flatMap { item -> [TimelineItem] in
+      guard let fold = item.fold, expanded.contains(item.id) else { return [item] }
+      return [item] + fold.hidden.map { TimelineItem(id: $0.id, row: $0, fold: nil) }
+    }
+  }
+
+  /// The details card floats over the transcript's right edge, as on the web;
+  /// when the window is too narrow for both, the lane shifts left to clear it.
+  private var detailsInset: CGFloat {
+    guard showingDetails else { return 0 }
+    return max(0, ThreadDetailsPanel.width + 24 - (width - Theme.chatContentMaxWidth) / 2)
+  }
+
   var body: some View {
     VStack(spacing: 0) {
-      if finding {
-        HStack(spacing: 6) {
-          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-          TextField("Find in thread", text: $findQuery)
-            .textFieldStyle(.roundedBorder)
-            .onSubmit { Task { found = await model.find(findQuery, index: found.entryId == nil ? 0 : found.index + 1) } }
-          Text(found.total == 0 ? (findQuery.isEmpty ? "" : "No matches") : "\(found.index + 1) of \(found.total)")
-            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-          Button { Task { found = await model.find(findQuery, index: max(0, found.index - 1)) } } label: { Image(systemName: "chevron.up") }
-            .disabled(found.total == 0)
-          Button { Task { found = await model.find(findQuery, index: (found.index + 1) % max(found.total, 1)) } } label: { Image(systemName: "chevron.down") }
-            .disabled(found.total == 0)
-          Button("Done") {
-            finding = false
-            found = ThreadModel.FindResult()
-          }
-          .keyboardShortcut(.cancelAction)
-        }
-        .buttonStyle(.borderless)
-        .padding(8)
-        .background(.bar)
-        .task(id: findQuery) {
-          try? await Task.sleep(for: .milliseconds(250))
-          if Task.isCancelled { return }
-          found = await model.find(findQuery, index: 0)
-        }
-      }
+      if finding { findBar }
       ScrollViewReader { proxy in
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 10) {
-            if model.rows.count > window || model.hasMoreHistory {
+          LazyVStack(alignment: .leading, spacing: 16) {
+            if model.timeline.count > window || model.hasMoreHistory {
               ProgressView().controlSize(.small).frame(maxWidth: .infinity)
                 .onAppear {
-                  let anchor = model.rows.suffix(window).first?.id
+                  let anchor = model.timeline.suffix(window).first?.id
                   Task {
                     // Everything loaded is already on screen: page in older history.
-                    if model.rows.count <= window { await model.loadEarlier() }
+                    if model.timeline.count <= window { await model.loadEarlier() }
                     window += ThreadView.page
                     if let anchor { proxy.scrollTo(anchor, anchor: .top) }
                   }
                 }
             }
-            ForEach(model.rows.suffix(window)) { row in
-              if let checkpointId = row.checkpointId {
-                RowView(row: row).id(row.id)
-                  .onTapGesture { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
-                  .contextMenu {
-                    Button("Show changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
-                    Divider()
-                    if model.hasWorktree {
-                      Button("Restore conversation and files…") { restoring = (checkpointId, true) }
-                        .disabled(model.running)
-                    }
-                    Button("Restore conversation only…") { restoring = (checkpointId, false) }
-                      .disabled(model.running)
-                  }
-                  .help("Click to see this turn's changes")
-              } else if row.hasOutput {
-                CommandRowView(row: row, thread: model).id(row.id)
-              } else if row.kind == .subagent {
-                SubagentRowView(row: row, open: openThread).id(row.id)
-              } else if row.kind == .plan, let planId = row.planId {
-                PlanRowView(row: row) {
-                  Task { await model.implementPlan(planId: planId, markdown: row.body) }
-                } inNewThread: {
-                  Task { if let id = await model.implementPlanInNewThread(planId: planId, markdown: row.body) { openThread(id) } }
+            ForEach(items) { item in
+              if let fold = item.fold {
+                TurnFoldRow(label: fold.label, expanded: expanded.contains(item.id)) {
+                  if expanded.remove(item.id) == nil { expanded.insert(item.id) }
                 }
-                .id(row.id)
-              } else if row.kind == .assistant, row.completed, !model.running {
-                RowView(row: row).id(row.id)
-                  .contextMenu {
-                    Button("Fork from here") {
-                      Task { if let id = await model.fork(runId: row.runId) { openThread(id) } }
-                    }
-                  }
-              } else {
-                RowView(row: row).id(row.id)
+                .id(item.id)
+              } else if let row = item.row {
+                rowView(row).id(row.id)
               }
             }
           }
-          .padding(16)
+          .frame(maxWidth: Theme.chatContentMaxWidth)
+          .padding(.horizontal, 24)
+          .padding(.vertical, 20)
+          .frame(maxWidth: .infinity)
+          .padding(.trailing, detailsInset)
         }
         .defaultScrollAnchor(.bottom)
-        // The bottom anchor places the first load; follow only rows that
+        // The bottom anchor places the first load; follow only items that
         // arrive later, so opening a thread lays out once.
-        .onChange(of: model.rows.last?.id) { previous, last in
+        .onChange(of: model.timeline.last?.id) { previous, last in
           if previous != nil, let last { proxy.scrollTo(last, anchor: .bottom) }
         }
         .onChange(of: model.rows.last?.revision) {
-          if atBottom, let last = model.rows.last?.id { proxy.scrollTo(last, anchor: .bottom) }
+          if atBottom, let last = model.timeline.last?.id { proxy.scrollTo(last, anchor: .bottom) }
         }
         .onChange(of: found.entryId) { _, entry in
-          guard let entry, let position = model.rows.firstIndex(where: { $0.id == entry }) else { return }
-          window = max(window, model.rows.count - position)
+          guard let entry else { return }
+          let folded = model.timeline.first { $0.fold?.hidden.contains { $0.id == entry } == true }
+          if let folded { expanded.insert(folded.id) }
+          guard let position = model.timeline.firstIndex(where: { $0.id == (folded?.id ?? entry) }) else { return }
+          window = max(window, model.timeline.count - position)
           DispatchQueue.main.async { proxy.scrollTo(entry, anchor: .center) }
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -135,15 +108,29 @@ struct ThreadView: View {
           atBottom = isAtBottom
         }
       }
-      if let error = model.error {
-        Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal).lineLimit(3)
+      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+      .overlay(alignment: .topTrailing) {
+        if showingDetails {
+          ThreadDetailsPanel(
+            thread: model, context: context, sourceControl: sourceControl, openThread: openThread,
+            openChanges: { diffTarget = DiffTarget(checkpointId: nil, title: "All changes in this thread") }
+          )
+          .padding(12)
+        }
       }
-      ForEach(model.pendingRequests) { request in
-        PendingRequestView(request: request, thread: model)
+      VStack(spacing: 8) {
+        if let error = model.error {
+          Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).lineLimit(3)
+        }
+        ForEach(model.pendingRequests) { request in
+          PendingRequestView(request: request, thread: model)
+        }
+        if !model.queue.queued.isEmpty {
+          QueueView(thread: model)
+        }
       }
-      if !model.queue.queued.isEmpty {
-        QueueView(thread: model)
-      }
+      .frame(maxWidth: Theme.chatContentMaxWidth)
+      .padding(.trailing, detailsInset)
       if let shell {
         Divider()
         TerminalPanel(model: shell) { self.shell = nil }
@@ -152,7 +139,6 @@ struct ThreadView: View {
       Color.clear.frame(height: 0).task(id: model.rows.count) {
         if shell == nil, Debug.environment["T3_TERMINAL_INPUT"] != nil { shell = terminal() }
       }
-      Divider()
       ComposerView(
         settings: model.settings, providers: providers, running: model.running, assist: assist,
         onSend: { text, images in Task { await model.send(text, images: images) } },
@@ -162,46 +148,47 @@ struct ThreadView: View {
         onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
         onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } })
     }
+    .background(Theme.background)
     .navigationTitle(model.deleted ? "Deleted thread" : model.title)
+    .toolbar(removing: .title)
+    // The web header is opaque; the macOS 26 toolbar is glass and shows text scrolling under it.
+    .toolbarBackground(Theme.background, for: .windowToolbar)
+    .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .modifier(PreviewHost(threadId: model.threadId, shown: $showingPreview))
     .background {
       Button("") { finding = true }
         .shortcut("chat.find", bindings, fallback: KeyboardShortcut("f", modifiers: .command)).hidden()
     }
     .toolbar {
-      if let parent = model.parentThreadId {
-        Button { openThread(parent) } label: { Label("Parent thread", systemImage: "arrow.turn.left.up") }
-          .help("Open the thread this one came from")
+      ToolbarItem(placement: .navigation) {
+        HStack(spacing: 10) {
+          if !context.projectTitle.isEmpty {
+            Text(context.projectTitle).foregroundStyle(Theme.mutedForeground)
+            Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
+          }
+          Text(model.deleted ? "Deleted thread" : model.title).fontWeight(.medium).foregroundStyle(Theme.foreground)
+        }
+        .font(.system(size: 14))
+        .lineLimit(1)
+        .padding(.horizontal, 8)
       }
-      Button { shell = shell == nil ? terminal() : nil } label: {
-        Label("Terminal", systemImage: "terminal")
+      .sharedBackgroundHidden()
+      ToolbarSpacerIfAvailable()
+      ToolbarItem(placement: .primaryAction) {
+        HStack(spacing: 4) {
+          PanelToggle(icon: "list.bullet.rectangle", on: showingDetails) { showingDetails.toggle() }
+            .help("Toggle thread details")
+          PanelToggle(icon: "rectangle.bottomthird.inset.filled", on: shell != nil) {
+            shell = shell == nil ? terminal() : nil
+          }
+          .shortcut("terminal.toggle", bindings, fallback: KeyboardShortcut("j", modifiers: .command))
+          .help("Toggle terminal drawer (⌘J)")
+          PanelToggle(icon: "rectangle.righthalf.inset.filled", on: showingPreview) { showingPreview.toggle() }
+            .shortcut("preview.toggle", bindings, fallback: KeyboardShortcut("j", modifiers: [.command, .shift]))
+            .help("Toggle browser panel (⇧⌘J)")
+        }
       }
-      .shortcut("terminal.toggle", bindings, fallback: KeyboardShortcut("j", modifiers: .command))
-      .help("Toggle the thread's terminal (⌘J)")
-      Button { showingPreview.toggle() } label: {
-        Label("Browser", systemImage: "globe")
-      }
-      .shortcut("preview.toggle", bindings, fallback: KeyboardShortcut("j", modifiers: [.command, .shift]))
-      .help("Toggle the thread's browser (⇧⌘J)")
-      Button { git = sourceControl() } label: {
-        Label("Source control", systemImage: "arrow.triangle.branch")
-      }
-      .help("Branch, changes, commit, push and pull requests")
-      .popover(isPresented: Binding(get: { git != nil }, set: { if !$0 { git = nil } })) {
-        if let git { SourceControlView(model: git, thread: model) }
-      }
-      Button { showingSide = true } label: {
-        Label("Side questions", systemImage: "bubble.left.and.bubble.right")
-      }
-      .help("Ask a side question without interrupting the thread")
-      .popover(isPresented: $showingSide) { SideQuestionsView(thread: model) }
-      Button {
-        diffTarget = DiffTarget(checkpointId: nil, title: "All changes in this thread")
-      } label: {
-        Label("Changes", systemImage: "plusminus")
-      }
-      .disabled(model.checkpoints.isEmpty)
-      .help("Show every change this thread made")
+      .sharedBackgroundHidden()
     }
     .onChange(of: model.checkpoints.count) {
       // `T3_OPEN_DIFF=latest` opens the newest checkpoint's diff, for screenshots.
@@ -228,6 +215,134 @@ struct ThreadView: View {
           ? "Turns after this checkpoint are rolled back, and the workspace files return to this point."
           : "Turns after this checkpoint are rolled back. Workspace files are left as they are.")
     }
+  }
+
+  private var findBar: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+      TextField("Find in thread", text: $findQuery)
+        .textFieldStyle(.roundedBorder)
+        .onSubmit { Task { found = await model.find(findQuery, index: found.entryId == nil ? 0 : found.index + 1) } }
+      Text(found.total == 0 ? (findQuery.isEmpty ? "" : "No matches") : "\(found.index + 1) of \(found.total)")
+        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+      Button { Task { found = await model.find(findQuery, index: max(0, found.index - 1)) } } label: { Image(systemName: "chevron.up") }
+        .disabled(found.total == 0)
+      Button { Task { found = await model.find(findQuery, index: (found.index + 1) % max(found.total, 1)) } } label: { Image(systemName: "chevron.down") }
+        .disabled(found.total == 0)
+      Button("Done") {
+        finding = false
+        found = ThreadModel.FindResult()
+      }
+      .keyboardShortcut(.cancelAction)
+    }
+    .buttonStyle(.borderless)
+    .padding(8)
+    .background(.bar)
+    .task(id: findQuery) {
+      try? await Task.sleep(for: .milliseconds(250))
+      if Task.isCancelled { return }
+      found = await model.find(findQuery, index: 0)
+    }
+  }
+
+  @ViewBuilder private func rowView(_ row: TranscriptRow) -> some View {
+    if let checkpointId = row.checkpointId {
+      RowView(row: row)
+        .onTapGesture { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
+        .contextMenu {
+          Button("Show changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
+          Divider()
+          if model.hasWorktree {
+            Button("Restore conversation and files…") { restoring = (checkpointId, true) }
+              .disabled(model.running)
+          }
+          Button("Restore conversation only…") { restoring = (checkpointId, false) }
+            .disabled(model.running)
+        }
+        .help("Click to see this turn's changes")
+    } else if row.hasOutput {
+      CommandRowView(row: row, thread: model)
+    } else if row.kind == .subagent {
+      SubagentRowView(row: row, open: openThread)
+    } else if row.kind == .plan, let planId = row.planId {
+      PlanRowView(row: row) {
+        Task { await model.implementPlan(planId: planId, markdown: row.body) }
+      } inNewThread: {
+        Task { if let id = await model.implementPlanInNewThread(planId: planId, markdown: row.body) { openThread(id) } }
+      }
+    } else if row.kind == .assistant, row.completed, !model.running {
+      RowView(row: row)
+        .contextMenu {
+          Button("Fork from here") {
+            Task { if let id = await model.fork(runId: row.runId) { openThread(id) } }
+          }
+        }
+    } else {
+      RowView(row: row)
+    }
+  }
+}
+
+/// The web header has no glass capsules around its breadcrumb and toggles.
+extension ToolbarContent {
+  @ToolbarContentBuilder func sharedBackgroundHidden() -> some ToolbarContent {
+    if #available(macOS 26.0, *) { self.sharedBackgroundVisibility(.hidden) } else { self }
+  }
+}
+
+/// Pushes the panel toggles to the trailing edge once the title is removed.
+struct ToolbarSpacerIfAvailable: ToolbarContent {
+  var body: some ToolbarContent {
+    if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
+  }
+}
+
+/// TurnFoldTimelineRow: "Worked for 28s ›" over a hairline.
+struct TurnFoldRow: View {
+  let label: String
+  let expanded: Bool
+  let toggle: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    HStack {
+      Button(action: toggle) {
+        HStack(spacing: 4) {
+          Text(label).monospacedDigit()
+          Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
+        }
+        .font(.system(size: 14))
+        .foregroundStyle(hovering ? Theme.foreground : Theme.mutedForeground)
+        .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .onHover { hovering = $0 }
+      Spacer()
+    }
+    .padding(.top, 4).padding(.bottom, 8)
+    .overlay(alignment: .bottom) { Rectangle().fill(Theme.border.opacity(0.6)).frame(height: 1) }
+  }
+}
+
+/// The header's ghost toggles (PanelLayoutControls): a filled square when on.
+struct PanelToggle: View {
+  let icon: String
+  let on: Bool
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: icon)
+        .font(.system(size: 14))
+        .foregroundStyle(on ? Theme.foreground : Theme.mutedForeground)
+        .frame(width: 28, height: 28)
+        .background(on || hovering ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering = $0 }
   }
 }
 
@@ -377,6 +492,7 @@ struct RowView: View {
   var body: some View {
     switch row.kind {
     case .user:
+      // The web's user bubble: right-aligned, at most 80% of the lane, rounded-2xl on the message surface.
       VStack(alignment: .trailing, spacing: 6) {
         if !row.attachments.isEmpty {
           HStack(spacing: 6) {
@@ -386,35 +502,43 @@ struct RowView: View {
         }
         if !row.body.isEmpty {
           HStack {
-            Spacer(minLength: 80)
+            Spacer(minLength: 0)
             Text(row.body)
+              .font(.system(size: 14))
+              .lineSpacing(5)
+              .foregroundStyle(Theme.foreground)
               .textSelection(.enabled)
-              .padding(10)
-              .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+              .padding(12)
+              .background(Theme.accent, in: RoundedRectangle(cornerRadius: 16))
+              .frame(maxWidth: Theme.chatContentMaxWidth * 0.8, alignment: .trailing)
           }
         }
       }
+      .frame(maxWidth: .infinity, alignment: .trailing)
     case .assistant:
       MarkdownView(text: row.body)
     case .reasoning:
       Text(row.body.isEmpty ? "Thinking…" : row.body)
-        .font(.callout).italic().foregroundStyle(.secondary).lineLimit(row.streaming ? nil : 3)
+        .font(Theme.Text.sm).italic().foregroundStyle(Theme.mutedForeground).lineLimit(row.streaming ? nil : 3)
     case .tool, .notice:
       VStack(alignment: .leading, spacing: 2) {
-        Text(row.title).font(.callout.monospaced()).foregroundStyle(.secondary).lineLimit(2)
-        if !row.body.isEmpty { Text(row.body).font(.callout).foregroundStyle(.secondary) }
+        Text(row.title).font(Theme.Text.mono).lineLimit(2)
+        if !row.body.isEmpty { Text(row.body).font(Theme.Text.sm) }
       }
+      .foregroundStyle(Theme.mutedForeground)
     case .error:
-      Text(row.body).foregroundStyle(.red).textSelection(.enabled)
+      Text(row.body).font(Theme.Text.base).foregroundStyle(Theme.error).textSelection(.enabled)
     case .todo:
       VStack(alignment: .leading, spacing: 4) {
-        Text(row.title).font(.subheadline.bold())
-        Text(row.body).font(.callout).textSelection(.enabled)
+        Text(row.title).font(.system(size: 13, weight: .medium))
+        Text(row.body).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.8)).textSelection(.enabled)
       }
-      .padding(8)
-      .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Theme.muted, in: RoundedRectangle(cornerRadius: Theme.radius))
+      .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.border))
     case .subagent, .plan:
-      Text(row.title).font(.callout)
+      Text(row.title).font(Theme.Text.sm)
     }
   }
 }
@@ -492,10 +616,10 @@ struct CommandRowView: View {
         expanded.toggle()
       } label: {
         HStack(spacing: 4) {
-          Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption2)
-          Text(row.title).font(.callout.monospaced()).lineLimit(expanded ? nil : 2)
+          Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+          Text(row.title).font(Theme.Text.mono).lineLimit(expanded ? nil : 2)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Theme.mutedForeground)
       }
       .buttonStyle(.plain)
       if expanded {
@@ -508,7 +632,7 @@ struct CommandRowView: View {
         }
         .defaultScrollAnchor(.bottom)
         .frame(maxHeight: 260)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 8))
         if let failed { Text(failed).font(.caption).foregroundStyle(.red) }
       }
     }
