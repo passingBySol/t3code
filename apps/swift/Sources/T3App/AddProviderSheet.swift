@@ -511,7 +511,7 @@ struct AcpRegistrySearch: View {
           // Lazy, so only rows scrolled into view load their icons.
           ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-              ForEach(results, id: \.self) { agent in row(agent) }
+              ForEach(results, id: \.id) { agent in row(agent) }
             }
             .padding(.trailing, 10)
           }

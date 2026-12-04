@@ -965,7 +965,7 @@ struct ProviderModelsSection: View {
     Text("Model preferences and custom models are saved on the selected environment and shared across connected devices.")
       .font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
       .padding(.horizontal, 16).padding(.vertical, 12)
-    ForEach(provider["models"]?.array ?? [], id: \.self) { item in
+    ForEach(provider["models"]?.array ?? [], id: \.["slug"]?.string) { item in
       let slug = item["slug"]?.string ?? ""
       HStack(spacing: 6) {
         Text(item["name"]?.string ?? slug).font(Theme.Text.sm)

@@ -81,7 +81,10 @@ struct UsageSettingsView: View {
 
   private func load() async {
     guard let connection = model.viewConnection else { return }
+    // A wire format: fixed digits and calendar whatever the user's locale.
     let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
     formatter.dateFormat = "yyyy-MM-dd"
     let until = Date()
     let since = Calendar.current.date(byAdding: .day, value: -(days - 1), to: until)!
@@ -136,7 +139,7 @@ struct ScheduledTasksView: View {
       SettingsGhostButton(icon: "plus", action: { editing = .object([:]) }) { Text("New task") }
     } content: {
       if tasks.isEmpty { SettingsRow("No scheduled tasks", description: "Prompts that run on a schedule or when a webhook is called.") }
-      ForEach(tasks, id: \.self) { task in
+      ForEach(tasks, id: \.id) { task in
         let id = task.id ?? ""
         SettingsRow(task["title"]?.string ?? "", description: Self.describe(task)) {
           SettingsIconButton(icon: "play", label: "Run now") { Task { await call("scheduledTasks.runNow", ["id": .string(id)]) } }

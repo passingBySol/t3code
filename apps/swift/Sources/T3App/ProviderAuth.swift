@@ -238,7 +238,7 @@ struct ProviderAuthSection: View {
       }
       if type == "terminal" { terminal }
       if type == "credentials" {
-        ForEach(interaction?["fields"]?.array ?? [], id: \.self) { field in
+        ForEach(interaction?["fields"]?.array ?? [], id: \.["name"]?.string) { field in
           let name = field["name"]?.string ?? ""
           VStack(alignment: .leading, spacing: 4) {
             Text(field["label"]?.string ?? name).font(Theme.Text.sm)
@@ -721,7 +721,7 @@ private struct ChatGptAccountPicker: View {
         Text("On OpenAI, sign in with the account you choose here.").font(Theme.Text.sm).foregroundStyle(Theme.mutedForeground)
       }
       Picker("ChatGPT account to connect", selection: Binding(get: { selected }, set: { selection = $0 })) {
-        ForEach(profiles, id: \.self) { profile in
+        ForEach(profiles, id: \.id) { profile in
           Text(profile["name"]?.string ?? "").tag(profile["id"]?.string ?? "")
         }
         Text("Use a different account").tag("chatgpt-change-account")

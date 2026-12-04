@@ -41,7 +41,7 @@ struct ConnectionsSettingsView: View {
     .task { await watch() }
     SettingsSection("Devices with access") {
       if clients.isEmpty { SettingsRow("None") }
-      ForEach(clients, id: \.self) { client in
+      ForEach(clients, id: \.["sessionId"]?.string) { client in
         HStack(spacing: 10) {
           Circle().fill(client["connected"]?.bool == true ? Theme.success : Theme.mutedForeground.opacity(0.5)).frame(width: 7, height: 7)
           VStack(alignment: .leading, spacing: 2) {
@@ -65,7 +65,7 @@ struct ConnectionsSettingsView: View {
     }
     SettingsSection("Open pairing links") {
       if links.isEmpty { SettingsRow("None") }
-      ForEach(links, id: \.self) { link in
+      ForEach(links, id: \.id) { link in
         SettingsRow(link["label"]?.string ?? "Pairing link", description: "Expires \(link["expiresAt"]?.string?.prefix(16) ?? "")") {
           Button("Revoke", role: .destructive) { Task { await post("/api/auth/pairing-links/revoke", ["id": link["id"] ?? .null]) } }
             .controlSize(.small)
