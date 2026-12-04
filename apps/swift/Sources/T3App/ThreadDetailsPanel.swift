@@ -60,7 +60,7 @@ struct ThreadDetailsPanel: View {
           showingGit = true
         }
         .popover(isPresented: $showingGit) {
-          if let model = sourceControl() { SourceControlView(model: model, thread: thread) }
+          if let git { SourceControlView(model: git, thread: thread) }
         }
         ForEach(thread.pullRequestLinks) { link in
           PullRequestDetailsRow(link: link) { open(link) }
@@ -88,11 +88,11 @@ struct ThreadDetailsPanel: View {
     .background(Theme.card, in: RoundedRectangle(cornerRadius: Zoom.px(24)))
     .overlay(RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1))
     .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
-    .onAppear {
+    // One model for the row, the totals and the popover, following git status while the panel is shown.
+    .task {
       git = sourceControl()
-      git?.start()
+      await git?.run()
     }
-    .onDisappear { git?.stop() }
     .shortcutHandlers([
       // The web's branch picker sits under the composer; here it is this row's popover.
       "composer.branch": {
@@ -100,10 +100,8 @@ struct ThreadDetailsPanel: View {
         return true
       }
     ])
-    .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } })) {
-      if let reviewing {
-        PullRequestDetailView(model: PullRequestModel(ref: reviewing, connection: thread.connection)) { self.reviewing = nil }
-      }
+    .sheet(item: $reviewing) { reviewing in
+      PullRequestDetailView(model: PullRequestModel(ref: reviewing, connection: thread.connection)) { self.reviewing = nil }
     }
   }
 

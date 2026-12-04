@@ -14,15 +14,27 @@ final class SourceControlModel {
     var id: String { path }
   }
 
+  struct Totals: Equatable {
+    let insertions: Int
+    let deletions: Int
+  }
+
+  struct PullRequest: Equatable {
+    let number: Int
+    let title: String
+    let state: String
+    let url: String
+  }
+
   var branch: String?
   var isRepo = true
   var files: [File] = []
   /// Branch changes against its base when known, else the working tree (GitActionsControl `changesTotals`).
-  var changeTotals: (insertions: Int, deletions: Int)?
+  var changeTotals: Totals?
   var ahead = 0
   var behind = 0
   var hasUpstream = false
-  var pr: (number: Int, title: String, state: String, url: String)?
+  var pr: PullRequest?
   var progress: [String] = []
   var running = false
   var error: String?
@@ -31,7 +43,6 @@ final class SourceControlModel {
   @ObservationIgnored let cwd: String
   @ObservationIgnored private let threadId: String?
   @ObservationIgnored private let projectId: String?
-  @ObservationIgnored private var task: Task<Void, Never>?
 
   init(connection: RpcConnection, cwd: String, threadId: String?, projectId: String?) {
     self.connection = connection
@@ -40,20 +51,16 @@ final class SourceControlModel {
     self.projectId = projectId
   }
 
-  func start() {
-    task?.cancel()
-    task = Task { [weak self, connection, cwd] in
-      do {
-        for try await events in connection.stream("subscribeVcsStatus", payload: ["cwd": .string(cwd), "includeRemote": true]) {
-          for event in events { self?.apply(event) }
-        }
-      } catch {
-        self?.error = "\(error)"
+  /// Follows `subscribeVcsStatus` until the calling task is cancelled.
+  func run() async {
+    do {
+      for try await events in connection.stream("subscribeVcsStatus", payload: ["cwd": .string(cwd), "includeRemote": true]) {
+        for event in events { apply(event) }
       }
+    } catch {
+      if !Task.isCancelled { self.error = "\(error)" }
     }
   }
-
-  func stop() { task?.cancel() }
 
   private func apply(_ event: JSON) {
     if let local = event["local"] { applyLocal(local) }
@@ -64,7 +71,7 @@ final class SourceControlModel {
     isRepo = local["isRepo"]?.bool ?? false
     branch = local["refName"]?.string
     if let totals = local["branchChanges"] ?? local["workingTree"] {
-      changeTotals = (Int(totals["insertions"]?.number ?? 0), Int(totals["deletions"]?.number ?? 0))
+      changeTotals = Totals(insertions: Int(totals["insertions"]?.number ?? 0), deletions: Int(totals["deletions"]?.number ?? 0))
     }
     files = (local["workingTree"]?["files"]?.array ?? []).compactMap { file in
       file["path"]?.string.map {
@@ -83,10 +90,9 @@ final class SourceControlModel {
     ahead = Int(remote["aheadCount"]?.number ?? 0)
     behind = Int(remote["behindCount"]?.number ?? 0)
     if let request = remote["pr"], !request.isNull {
-      pr = (
-        Int(request["number"]?.number ?? 0), request["title"]?.string ?? "", request["state"]?.string ?? "",
-        request["url"]?.string ?? ""
-      )
+      pr = PullRequest(
+        number: Int(request["number"]?.number ?? 0), title: request["title"]?.string ?? "",
+        state: request["state"]?.string ?? "", url: request["url"]?.string ?? "")
     } else {
       pr = nil
     }
@@ -143,8 +149,8 @@ final class SourceControlModel {
     }
   }
 
-  /// commit, push, create_pr, commit_push, commit_push_pr.
-  func run(_ action: String, message: String?) async {
+  /// commit, push, create_pr, commit_push, commit_push_pr. True when the action finished without an error.
+  @discardableResult func run(_ action: String, message: String?) async -> Bool {
     running = true
     progress = []
     error = nil
@@ -172,6 +178,7 @@ final class SourceControlModel {
     } catch {
       self.error = "\(error)"
     }
+    return error == nil
   }
 }
 
@@ -262,12 +269,9 @@ struct SourceControlView: View {
         TextField("Commit message (generated when empty)", text: $message, axis: .vertical)
           .textFieldStyle(.roundedBorder).lineLimit(1...4)
         HStack {
-          Button("Commit") { Task { await model.run("commit", message: message) } }
-            .disabled(model.files.isEmpty)
-          Button("Commit & push") { Task { await model.run("commit_push", message: message) } }
-            .disabled(model.files.isEmpty)
-          Button("Commit, push & PR") { Task { await model.run("commit_push_pr", message: message) } }
-            .disabled(model.files.isEmpty)
+          Button("Commit") { commit("commit") }.disabled(model.files.isEmpty)
+          Button("Commit & push") { commit("commit_push") }.disabled(model.files.isEmpty)
+          Button("Commit, push & PR") { commit("commit_push_pr") }.disabled(model.files.isEmpty)
         }
         .disabled(model.running)
         HStack {
@@ -284,10 +288,8 @@ struct SourceControlView: View {
     }
     .padding(Zoom.px(12))
     .frame(width: Zoom.px(460))
-    .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } })) {
-      if let reviewing {
-        PullRequestDetailView(model: PullRequestModel(ref: reviewing, connection: thread.connection)) { self.reviewing = nil }
-      }
+    .sheet(item: $reviewing) { reviewing in
+      PullRequestDetailView(model: PullRequestModel(ref: reviewing, connection: thread.connection)) { self.reviewing = nil }
     }
     .alert("Link pull request", isPresented: $linking) {
       TextField("https://github.com/owner/repo/pull/123", text: $linkURL)
@@ -303,7 +305,9 @@ struct SourceControlView: View {
       Button("Create") { Task { await model.createBranch(newBranch) } }
       Button("Cancel", role: .cancel) {}
     }
-    .onAppear { model.start() }
-    .onDisappear { model.stop() }
+  }
+
+  private func commit(_ action: String) {
+    Task { if await model.run(action, message: message) { message = "" } }
   }
 }

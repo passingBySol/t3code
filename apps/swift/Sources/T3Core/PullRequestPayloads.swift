@@ -3,11 +3,13 @@ import Foundation
 /// `PullRequestRef` and the pull request RPC inputs built on it
 /// (packages/contracts/src/pullRequest.ts). `t3-parity pr-payloads` prints
 /// one of each so `harness/check-commands.ts` can decode them.
-public struct PullRequestRef: Hashable, Sendable {
+public struct PullRequestRef: Hashable, Identifiable, Sendable {
   public let projectId: String
   public let host: String
   public let repository: String
   public let number: Int
+
+  public var id: Self { self }
 
   public init(projectId: String, host: String, repository: String, number: Int) {
     self.projectId = projectId
