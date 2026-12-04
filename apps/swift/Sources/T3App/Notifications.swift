@@ -66,7 +66,9 @@ final class ThreadNotifier: NSObject, UNUserNotificationCenterDelegate {
       post(title: title, body: thread["title"]?.string ?? "", threadId: id, kind: kind)
     }
     previous = next
-    NSApplication.shared.dockTile.badgeLabel = pending > 0 ? String(pending) : nil
+    // Every write redraws the Dock tile, and this runs on each shell update.
+    let badge = pending > 0 ? String(pending) : nil
+    if NSApplication.shared.dockTile.badgeLabel != badge { NSApplication.shared.dockTile.badgeLabel = badge }
   }
 
   private func post(title: String, body: String, threadId: String, kind: String) {

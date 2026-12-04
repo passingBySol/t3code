@@ -350,10 +350,13 @@ struct ImageDraft: Identifiable, Equatable {
   var isImage: Bool { Self.imageTypes.contains(mimeType) }
 
   init?(url: URL) {
-    guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
-    let type = UTType(filenameExtension: url.pathExtension)
-    self.init(name: url.lastPathComponent, mimeType: type?.preferredMIMEType ?? "application/octet-stream", data: data)
-    guard data.count <= (isImage ? Self.maxImageBytes : Self.maxFileBytes) else { return nil }
+    let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+    let limit = Self.imageTypes.contains(mimeType) ? Self.maxImageBytes : Self.maxFileBytes
+    // Checked before reading, so a huge file is never loaded into memory.
+    guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0, size <= limit,
+      let data = try? Data(contentsOf: url), !data.isEmpty, data.count <= limit
+    else { return nil }
+    self.init(name: url.lastPathComponent, mimeType: mimeType, data: data)
   }
 
   init(name: String, mimeType: String, data: Data) {
@@ -390,10 +393,14 @@ func uploadAttachments(_ drafts: [ImageDraft], connection: RpcConnection) async 
 /// Signed preview URLs for attachments (`assets.createUrl`), cached per id.
 @MainActor
 enum AttachmentImages {
-  private static var cache: [String: NSImage] = [:]
+  private static let cache: NSCache<NSString, NSImage> = {
+    let cache = NSCache<NSString, NSImage>()
+    cache.countLimit = 64
+    return cache
+  }()
 
   static func image(id: String, name: String, mimeType: String, connection: RpcConnection) async -> NSImage? {
-    if let hit = cache[id] { return hit }
+    if let hit = cache.object(forKey: id as NSString) { return hit }
     guard
       let result = try? await connection.call(
         "assets.createUrl",
@@ -406,7 +413,7 @@ enum AttachmentImages {
       let relative = result["relativeUrl"]?.string, let url = connection.resolve(relative),
       let (data, _) = try? await URLSession.shared.data(from: url), let image = NSImage(data: data)
     else { return nil }
-    cache[id] = image
+    cache.setObject(image, forKey: id as NSString)
     return image
   }
 }
