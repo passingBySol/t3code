@@ -8,6 +8,10 @@ import UniformTypeIdentifiers
 /// ChatComposer.tsx: a floating card in the transcript lane with the prompt on
 /// top and the model, traits and access pills, attach and send below.
 struct ComposerView: View {
+  /// The full pill row's width, last seen uncompacted, and whether it now
+  /// shows icons only because the composer is narrower than that.
+  @State private var fullPillsWidth: CGFloat = 0
+  @State private var compactPills = false
   let settings: ComposerSettings?
   let providers: [ProviderOption]
   let running: Bool
@@ -75,12 +79,16 @@ struct ComposerView: View {
           .equatable()
           // Fixed-size pills would set the window's minimum width; when they
           // don't fit (narrow window, high zoom) they drop to icons, then clip.
-          ViewThatFits(in: .horizontal) {
-            controls
-            controls.environment(\.compactComposerPills, true)
-          }
-          .frame(minWidth: 0, alignment: .leading)
-          .clipped()
+          // A width check, not ViewThatFits: that measured both rows on every
+          // frame of the sidebar slide and made it stutter.
+          controls
+            .environment(\.compactComposerPills, compactPills)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+              if !compactPills { fullPillsWidth = width }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: Bool.self) { $0.size.width < fullPillsWidth } action: { compactPills = $0 }
+            .clipped()
         }
         Spacer(minLength: 0)
         Button { pickImages() } label: {

@@ -83,6 +83,7 @@ struct TranscriptTable: NSViewRepresentable {
     /// rows re-measure at once; these follow in small batches, or when shown.
     private var stale: Set<String> = []
     private var drainScheduled = false
+    private var lastWidthChange: CFTimeInterval = 0
     private let rail = PromptRailView()
     private var promptIds: [String] = []
     /// Each prompt's table row, or -1 outside the loaded window.
@@ -256,19 +257,27 @@ struct TranscriptTable: NSViewRepresentable {
       let next = layout.canvas.lane(width: scrollView.contentView.bounds.width)
       guard force || next != lane else { return }
       let widthChanged = next.width != lane.width
+      let traceStart = CACurrentMediaTime()
+      defer { if widthChanged || force { Debug.trace(String(format: "lane %.0f→%.0f relayout %.1fms stale %d", lane.width, next.width, (CACurrentMediaTime() - traceStart) * 1000, stale.count)) } }
       lane = next
       table.tableColumns.first?.width = scrollView.contentView.bounds.width
       // Rebuilding every cached row before the first frame made zooming lag;
       // only rows within a screen of the viewport re-measure now.
-      let near = table.rows(in: clip.bounds.insetBy(dx: 0, dy: -clip.bounds.height))
+      // A width that changes every frame (the sidebar sliding, a live window
+      // resize) re-measures nothing until it settles; rows keep their heights.
+      let animating = widthChanged && !force
+      if animating { lastWidthChange = CACurrentMediaTime() }
+      let near = animating ? NSRange(location: 0, length: 0) : table.rows(in: clip.bounds.insetBy(dx: 0, dy: -clip.bounds.height))
       var resized = IndexSet()
       for (index, entry) in entries.enumerated() {
         guard let cell = cells[entry.id] else { continue }
         if widthChanged || force {
-          if NSLocationInRange(index, near) || near.length == 0 {
+          if !animating, NSLocationInRange(index, near) || near.length == 0 {
             if configure(cell, entry) { resized.insert(index) }
           } else {
             stale.insert(entry.id)
+            cell.lane = lane
+            cell.needsLayout = true
           }
         } else {
           cell.lane = lane
@@ -282,7 +291,8 @@ struct TranscriptTable: NSViewRepresentable {
     private func scheduleDrain() {
       guard !drainScheduled else { return }
       drainScheduled = true
-      DispatchQueue.main.async { [weak self] in self?.drain() }
+      let settle = max(0, lastWidthChange + 0.12 - CACurrentMediaTime())
+      DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in self?.drain() }
     }
 
     /// Re-measures up to eight stale rows, nearest the viewport first, keeping
@@ -290,6 +300,7 @@ struct TranscriptTable: NSViewRepresentable {
     private func drain() {
       drainScheduled = false
       guard !stale.isEmpty else { return }
+      if CACurrentMediaTime() - lastWidthChange < 0.12 { return scheduleDrain() }
       let middle = table.rows(in: clip.bounds).location
       let batch = entries.indices.filter { stale.contains(entries[$0].id) }
         .sorted { abs($0 - middle) < abs($1 - middle) }.prefix(8)

@@ -31,6 +31,7 @@ struct T3App: App {
     SmoothWheelScroller.shared.install()
     Debug.scheduleWheel()
     Debug.scheduleViewCensus()
+    Debug.applyWindowSize()
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { FrameMeter.shared.start() }
     Debug.scheduleInput()
   }

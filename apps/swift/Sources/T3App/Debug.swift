@@ -88,6 +88,15 @@ enum Debug {
     }
   }
 
+  /// `T3_WINDOW_SIZE=1100x800` sizes the main window at launch, for layout checks.
+  @MainActor static func applyWindowSize() {
+    guard let size = environment["T3_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+      guard let window = NSApplication.shared.windows.first(where: \.isVisible) else { return }
+      window.setFrame(NSRect(origin: window.frame.origin, size: CGSize(width: size[0], height: size[1])), display: true)
+    }
+  }
+
   /// `T3_WHEEL_AFTER=N` queues five mouse-wheel notches (line deltas, scrolling
   /// up) over the transcript after N seconds, through the app's event queue.
   @MainActor static func scheduleWheel() {
