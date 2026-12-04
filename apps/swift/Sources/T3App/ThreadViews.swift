@@ -160,10 +160,6 @@ struct ThreadView: View {
       }
       .frame(maxWidth: Theme.chatContentMaxWidth)
       .padding(.trailing, detailsInset)
-      if let shell {
-        Divider()
-        TerminalPanel(model: shell) { self.shell = nil }
-      }
       // `T3_TERMINAL_INPUT` opens the terminal and types into it, for scripted checks.
       Color.clear.frame(height: 0).task(id: model.rows.count) {
         if shell == nil, Debug.environment["T3_TERMINAL_INPUT"] != nil { shell = terminal() }
@@ -177,6 +173,11 @@ struct ThreadView: View {
         onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
         onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } })
       .padding(.trailing, detailsInset)
+      // The web docks the terminal drawer under the composer, full width.
+      if let shell {
+        Divider()
+        TerminalPanel(model: shell) { self.shell = nil }
+      }
     }
     .background(Theme.background)
     .navigationTitle(model.deleted ? "Deleted thread" : model.title)
