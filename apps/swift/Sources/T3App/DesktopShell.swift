@@ -203,7 +203,8 @@ enum PromptLink {
       let repository = query("repo").flatMap { value -> (owner: String, name: String)? in
         let parts = value.replacingOccurrences(of: "https://github.com/", with: "").split(separator: "/")
         guard parts.count == 2 else { return nil }
-        return (String(parts[0]), String(parts[1]).replacingOccurrences(of: ".git", with: ""))
+        let name = String(parts[1])
+        return (String(parts[0]), name.hasSuffix(".git") ? String(name.dropLast(4)) : name)
       }
       self = .newThread(prompt: prompt, repository: repository)
     } else if segments.count == 3, segments[0] == "threads" {

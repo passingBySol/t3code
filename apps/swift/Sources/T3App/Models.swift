@@ -563,7 +563,7 @@ final class AppModel {
   /// Thread titles across the sidebar, for instant local matching.
   var threadTitles: [(id: String, title: String, project: String)] {
     sections.flatMap { section in
-      (section.pinned + section.active + section.snoozed + section.settled).map {
+      (section.pinned + section.working + section.active + section.snoozed + section.settled).map {
         (id: $0.threadId, title: $0.title, project: section.title)
       }
     }
