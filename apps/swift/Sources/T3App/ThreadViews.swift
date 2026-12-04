@@ -51,7 +51,10 @@ struct ThreadView: View {
   /// when the window is too narrow for both, the lane shifts left to clear it.
   private var detailsInset: CGFloat {
     guard showingDetails else { return 0 }
-    return max(0, ThreadDetailsPanel.width + Zoom.px(24) - (width - Theme.chatContentMaxWidth) / 2)
+    // The lane centers in what's left after the inset, so clearing the card
+    // takes twice the overlap, capped where the lane starts to shrink instead.
+    let clearance = ThreadDetailsPanel.width + Zoom.px(24)
+    return min(clearance, max(0, Theme.chatContentMaxWidth + 2 * clearance - width))
   }
 
   var body: some View {
@@ -173,6 +176,7 @@ struct ThreadView: View {
         onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
         onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
         onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } })
+      .padding(.trailing, detailsInset)
     }
     .background(Theme.background)
     .navigationTitle(model.deleted ? "Deleted thread" : model.title)
