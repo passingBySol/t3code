@@ -695,6 +695,8 @@ final class ThreadModel {
   var rows: [TranscriptRow] = []
   var title = ""
   var running = false
+  /// When the active run started (ms since 1970), for the "Working for" row.
+  var runStartedAt: Double?
   var error: String?
   var deleted = false
   var settings: ComposerSettings?
@@ -825,6 +827,8 @@ final class ThreadModel {
       ["preparing", "starting", "running", "waiting"].contains($0["status"]?.string ?? "")
     }
     activeRunId = active?.id
+    let nextStart = (active?["startedAt"]?.string ?? active?["requestedAt"]?.string).flatMap(Sidebar.parse)
+    if nextStart != runStartedAt { runStartedAt = nextStart }
     if running != (active != nil) {
       running = active != nil
       Debug.trace("run \(running ? "started" : "ended"): \(active?["status"]?.string ?? "idle")")

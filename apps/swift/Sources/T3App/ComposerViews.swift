@@ -30,6 +30,9 @@ struct ComposerView: View {
   @State private var corpus: [String] = []
   @State private var showingHistory = false
   @State private var historyQuery = ""
+  @State private var stash = PromptStash()
+  @State private var showingStash = false
+  @Environment(\.rpcConnection) private var connection
 
   static let placeholder = "Ask anything, @tag files/folders, $use skills, or / for commands"
 
@@ -87,6 +90,17 @@ struct ComposerView: View {
         suggestionMenu.alignmentGuide(.top) { $0[.bottom] + 8 }
       }
     }
+    .safeAreaInset(edge: .top, alignment: .trailing, spacing: -1) {
+      if !stash.entries.isEmpty {
+        StashBadge(count: stash.entries.count) { showingStash.toggle() }
+          .padding(.trailing, Zoom.px(16))
+          .popover(isPresented: $showingStash, arrowEdge: .top) {
+            StashMenu(stash: stash, restore: restoreStash) { entry in
+              Task { if let connection { await stash.delete(entry.id, connection: connection) } }
+            }
+          }
+      }
+    }
     .frame(maxWidth: Theme.chatContentMaxWidth)
     .padding(.horizontal, Zoom.px(16))
     .padding(.top, Zoom.px(4))
@@ -120,6 +134,11 @@ struct ComposerView: View {
     .task { corpus = await assist.recentPrompts() }
     .onAppear(perform: takeInbox)
     .onReceive(NotificationCenter.default.publisher(for: .composerInbox)) { _ in takeInbox() }
+    .task { if let connection { await stash.run(connection) } }
+    .background {
+      Button("", action: stashDraft)
+        .shortcut("composer.stash", bindings, fallback: KeyboardShortcut("s", modifiers: .command)).hidden()
+    }
     .background {
       Button("") { showingHistory = true }
         .shortcut("composer.searchPromptHistory", bindings, fallback: KeyboardShortcut("r", modifiers: .control)).hidden()
@@ -163,6 +182,11 @@ struct ComposerView: View {
       .lineLimit(3...10)
       .focused($focused)
       .onSubmit(send)
+      .onKeyPress(keys: ["s"]) { press in
+        guard press.modifiers == .command else { return .ignored }
+        stashDraft()
+        return .handled
+      }
       .onKeyPress(.tab) {
         if let suggestion = suggestions[safe: selected] {
           accept(suggestion)
@@ -245,6 +269,30 @@ struct ComposerView: View {
       .keyboardShortcut(.return, modifiers: .command)
       .disabled(!canSend)
       .help(running ? (onQueue == nil ? "Steer" : "Steer (⌥⌘↩ queues instead)") : "Send (⌘↩)")
+    }
+  }
+
+  /// ChatComposer.tsx `stashCurrentPrompt`: saves and clears the typed prompt;
+  /// with nothing typed it restores a lone saved prompt or opens the list.
+  private func stashDraft() {
+    Debug.trace("stash shortcut with \(draft.count) characters")
+    let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let connection else { return }
+    guard !prompt.isEmpty else {
+      if stash.entries.count == 1 { restoreStash(stash.entries[0]) } else { showingStash.toggle() }
+      return
+    }
+    Task { if await stash.save(prompt, connection: connection) { draft = "" } }
+  }
+
+  private func restoreStash(_ entry: PromptStash.Entry) {
+    showingStash = false
+    guard let connection else { return }
+    Task {
+      guard let prompt = await stash.prompt(entry.id, connection: connection), !prompt.isEmpty else { return }
+      let current = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+      draft = current.isEmpty ? prompt : current + "\n\n" + prompt
+      focused = true
     }
   }
 

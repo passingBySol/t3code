@@ -85,15 +85,17 @@ enum Debug {
     } else {
       let keys: [String: (String, UInt16)] = [
         "down": (String(UnicodeScalar(NSDownArrowFunctionKey)!), 125), "up": (String(UnicodeScalar(NSUpArrowFunctionKey)!), 126),
-        "return": ("\r", 36), "escape": ("\u{1b}", 53),
+        "return": ("\r", 36), "escape": ("\u{1b}", 53), "s": ("s", 1), "x": ("x", 7), "k": ("k", 40),
       ]
-      let (characters, code) = keys[value] ?? (value, 0)
+      let command = value.hasPrefix("cmd+")
+      let key = command ? String(value.dropFirst(4)) : value
+      let (characters, code) = keys[key] ?? (key, 0)
       for type in [NSEvent.EventType.keyDown, .keyUp] {
         if let event = NSEvent.keyEvent(
-          with: type, location: .zero, modifierFlags: code >= 123 ? [.function, .numericPad] : [],
+          with: type, location: .zero, modifierFlags: (code >= 123 ? NSEvent.ModifierFlags([.function, .numericPad]) : []).union(command ? .command : []),
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
           characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
-        { window.sendEvent(event) }
+        { NSApplication.shared.sendEvent(event) }
       }
     }
     trace("input \(kind) \(value) → first responder \(String(describing: window.firstResponder.map { type(of: $0) }))")

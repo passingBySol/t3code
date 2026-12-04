@@ -79,6 +79,7 @@ struct ThreadView: View {
                 rowView(row).id(row.id)
               }
             }
+            if model.running { WorkingRow(startedAt: model.runStartedAt) }
           }
           .frame(maxWidth: Theme.chatContentMaxWidth)
           .padding(.horizontal, Zoom.px(24))
