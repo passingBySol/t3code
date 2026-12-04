@@ -61,7 +61,17 @@ enum Theme {
   static let levels: ClosedRange<Double> = -3.5...4
 
   private(set) var level = UserDefaults.standard.double(forKey: "zoomLevel") {
-    didSet { UserDefaults.standard.set(level, forKey: "zoomLevel") }
+    didSet {
+      UserDefaults.standard.set(level, forKey: "zoomLevel")
+      guard Debug.tracing else { return }
+      // `T3_TRACE`: time from the change to the end of the first commit that renders it.
+      let start = CACurrentMediaTime()
+      let pressed = NSApp.currentEvent.map { ProcessInfo.processInfo.systemUptime - $0.timestamp } ?? 0
+      CATransaction.setCompletionBlock {
+        Debug.trace(String(format: "zoom %.2f rendered after %.0fms (+%.0fms from key press)",
+          pow(1.2, self.level), (CACurrentMediaTime() - start) * 1000, pressed * 1000))
+      }
+    }
   }
 
   var factor: CGFloat { pow(1.2, level) }
