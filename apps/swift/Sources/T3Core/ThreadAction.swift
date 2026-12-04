@@ -6,6 +6,7 @@ public enum ThreadAction: Sendable {
   case reorderPinned(orderKey: String), reorderActive(orderKey: String)
   case snooze(until: Date)
   case rename(String)
+  case regenerateTitle
 
   public func command(threadId: String) -> [String: JSON] {
     var command: [String: JSON] = ["threadId": .string(threadId)]
@@ -37,6 +38,9 @@ public enum ThreadAction: Sendable {
     case .rename(let title):
       command["type"] = "thread.metadata.update"
       command["title"] = .string(title)
+    case .regenerateTitle:
+      command["type"] = "thread.metadata.update"
+      command["regenerateTitle"] = true
     }
     return command
   }

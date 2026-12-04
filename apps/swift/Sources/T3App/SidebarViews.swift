@@ -424,33 +424,44 @@ struct SidebarView: View {
       if targeted, siblings != nil { dropTarget = thread.id } else if dropTarget == thread.id { dropTarget = nil }
     }
     .contextMenu {
-      Button("Rename…") {
-        renameText = thread.title
-        renaming = thread
-      }
-      Divider()
+      // threadActionMenu.logic.ts, trimmed to the actions this app keeps.
       if shelf == .pinned {
-        action("Unpin", .unpin, thread)
+        action("Unpin thread", .unpin, thread)
       } else {
-        action("Pin", .pin, thread)
+        action("Pin thread", .pin, thread)
       }
       if shelf == .settled {
-        action("Unsettle", .unsettle, thread)
+        action("Un-settle thread", .unsettle, thread)
       } else {
-        action("Settle", .settle, thread)
+        action("Settle thread", .settle, thread)
       }
       if shelf == .snoozed {
-        action("Unsnooze", .unsnooze, thread)
+        action("Wake thread", .unsnooze, thread)
       } else {
         Menu("Snooze") {
-          action("1 hour", .snooze(until: Date().addingTimeInterval(3600)), thread)
-          action("3 hours", .snooze(until: Date().addingTimeInterval(3 * 3600)), thread)
-          action("Tomorrow morning", .snooze(until: Self.tomorrowMorning()), thread)
+          ForEach(SnoozePreset.all(now: Date()), id: \.label) { preset in
+            action("\(preset.label) (\(preset.when))", .snooze(until: preset.until), thread)
+          }
         }
       }
       Divider()
-      action("Archive", .archive, thread)
-      Button(ClientSettings.confirmThreadDelete ? "Delete…" : "Delete", role: .destructive) {
+      Button("Rename thread") {
+        renameText = thread.title
+        renaming = thread
+      }
+      action("Regenerate title", .regenerateTitle, thread)
+      Divider()
+      Menu("Copy") {
+        if let path = thread.worktreePath ?? workspaceRoot(of: thread) {
+          Button("Path") { copy(path) }
+        }
+        if let branch = thread.branch { Button("Branch") { copy(branch) } }
+        Button("Thread ID") { copy(thread.threadId) }
+      }
+      Button("Project settings") { NotificationCenter.default.post(name: .showSettings, object: SettingsPage.projects) }
+      Divider()
+      action("Archive thread", .archive, thread)
+      Button("Delete", role: .destructive) {
         if ClientSettings.confirmThreadDelete {
           deleting = thread
         } else {
@@ -458,6 +469,15 @@ struct SidebarView: View {
         }
       }
     }
+  }
+
+  private func workspaceRoot(of thread: ThreadRow) -> String? {
+    thread.projectId.flatMap { state.environment(thread.environment)?.project($0)?["workspaceRoot"]?.string }
+  }
+
+  private func copy(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
   }
 
   private func action(_ title: String, _ action: ThreadAction, _ thread: ThreadRow) -> some View {
@@ -824,5 +844,38 @@ struct ThreadRowView: View, Equatable {
       queue += view.subviews
     }
     return nil
+  }
+}
+
+/// threadSettled.ts `resolveSnoozePresets`: an hour, three hours, this evening
+/// (when more than an hour away), tomorrow 9:00, and next Monday 9:00.
+struct SnoozePreset {
+  let label: String
+  let when: String
+  let until: Date
+
+  static func all(now: Date, calendar: Calendar = .current) -> [SnoozePreset] {
+    let time = { (date: Date) in date.formatted(date: .omitted, time: .shortened) }
+    let at = { (day: Date, hour: Int) in calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day }
+    let hour = now.addingTimeInterval(3600)
+    let threeHours = now.addingTimeInterval(3 * 3600)
+    var presets = [
+      SnoozePreset(label: "In 1 hour", when: time(hour), until: hour),
+      SnoozePreset(label: "In 3 hours", when: time(threeHours), until: threeHours),
+    ]
+    let evening = at(now, 18)
+    if evening.timeIntervalSince(now) > 3600 {
+      presets.append(SnoozePreset(label: "This evening", when: time(evening), until: evening))
+    }
+    let tomorrow = at(calendar.date(byAdding: .day, value: 1, to: now) ?? now, 9)
+    presets.append(SnoozePreset(label: "Tomorrow", when: time(tomorrow), until: tomorrow))
+    let weekday = calendar.component(.weekday, from: now)  // Sunday = 1, Monday = 2
+    let daysUntilMonday = (2 - weekday + 7) % 7 == 0 ? 7 : (2 - weekday + 7) % 7
+    let nextWeek = at(calendar.date(byAdding: .day, value: daysUntilMonday, to: now) ?? now, 9)
+    if nextWeek != tomorrow {
+      let day = nextWeek.formatted(.dateTime.weekday(.abbreviated))
+      presets.append(SnoozePreset(label: "Next week", when: "\(day) \(time(nextWeek))", until: nextWeek))
+    }
+    return presets
   }
 }

@@ -169,6 +169,9 @@ struct ThreadRow: Identifiable, Equatable {
   let activityAt: Double?
   let settledAt: Double?
   let pullRequest: PullRequestBadge?
+  let projectId: String?
+  let branch: String?
+  let worktreePath: String?
 
   init(_ thread: JSON, environment: String, subagents: Int = 0) {
     self.subagents = subagents
@@ -181,6 +184,9 @@ struct ThreadRow: Identifiable, Equatable {
     activityAt = RowTime.activity(thread)
     settledAt = RowTime.settled(thread)
     pullRequest = PullRequestBadge(thread)
+    projectId = thread["projectId"]?.string
+    branch = thread["branch"]?.string
+    worktreePath = thread["worktreePath"]?.string
   }
 }
 
