@@ -388,7 +388,7 @@ if arguments.first == "new-thread-defaults", arguments.count == 2 {
 if arguments.first == "commands" {
   let actions: [ThreadAction] = [
     .pin, .unpin, .settle, .unsettle, .unsnooze, .archive, .unarchive, .delete, .visit,
-    .snooze(until: Date(timeIntervalSince1970: 1_800_000_000)), .rename("New title"),
+    .snooze(until: Date(timeIntervalSince1970: 1_800_000_000)), .rename("New title"), .regenerateTitle,
     .reorderPinned(orderKey: "mn"), .reorderActive(orderKey: "b"),
   ]
   let commands = actions.map { action -> JSON in
