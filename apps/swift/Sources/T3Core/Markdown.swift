@@ -64,7 +64,9 @@ public enum MarkdownBlock: Equatable, Sendable {
           flush()
           blocks.append(.quote(String(trimmed.dropFirst().drop(while: { $0 == " " }))))
         } else {
-          paragraph.append(line)
+          // CommonMark drops a paragraph line's leading spaces; kept, every
+          // line an agent indents by accident would render indented.
+          paragraph.append(trimmed)
         }
       }
       guard let next else { break }
@@ -83,13 +85,13 @@ public enum MarkdownBlock: Equatable, Sendable {
 
   private static func listItem(_ line: Substring) -> (String, String)? {
     if let first = line.first, "-*+".contains(first), line.dropFirst().first == " " {
-      return ("•", String(line.dropFirst(2)))
+      return ("•", String(line.dropFirst(2).drop(while: { $0 == " " })))
     }
     let digits = line.prefix(while: \.isNumber)
     guard !digits.isEmpty, digits.count < 4 else { return nil }
     let rest = line.dropFirst(digits.count)
     guard rest.hasPrefix(". ") || rest.hasPrefix(") ") else { return nil }
-    return ("\(digits).", String(rest.dropFirst(2)))
+    return ("\(digits).", String(rest.dropFirst(2).drop(while: { $0 == " " })))
   }
 }
 
