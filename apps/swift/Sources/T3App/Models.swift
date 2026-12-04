@@ -464,8 +464,8 @@ final class AppModel {
 
   /// The server runs on this Mac, so its paths are this Mac's paths.
   var serverIsLocal: Bool {
-    guard let host = connection?.server.httpBase.host else { return false }
-    return ["localhost", "127.0.0.1", "::1"].contains(host)
+    guard let base = connection?.server.httpBase, let host = base.host else { return false }
+    return ["localhost", "127.0.0.1", "::1"].contains(host) && !SshEnvironments.shared.isTunnel(base)
   }
 
   func mutateProject(_ fields: [String: JSON]) async -> Bool {
@@ -1411,7 +1411,10 @@ final class AppState {
 
   func remove(_ environment: AppModel, forget: Bool = true) {
     environment.disconnect()
-    if forget { CredentialStore.remove(server: environment.server) }
+    if forget {
+      CredentialStore.remove(server: environment.server)
+      Task { await SshEnvironments.shared.forget(environment.server.httpBase) }
+    }
     environments.removeAll { $0 === environment }
     if selectedKey == environment.key { selectedKey = environments.first?.key }
     rebuildSidebar()

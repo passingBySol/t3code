@@ -21,6 +21,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>T3 Code</string>
+      <key>CFBundleURLSchemes</key><array><string>t3code</string></array>
+    </dict>
+  </array>
+  <key>NSScreenCaptureUsageDescription</key><string>T3 Code captures the active window when you use the window capture shortcut.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>T3 Code connects to servers on your local network.</string>
 </dict>
 </plist>
 PLIST

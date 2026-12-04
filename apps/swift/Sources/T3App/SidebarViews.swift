@@ -52,6 +52,7 @@ struct PairingView: View {
       if let message = state.pairingError {
         Text(message).foregroundStyle(.red).textSelection(.enabled)
       }
+      SshConnectSection(state: state, done: done)
     }
     .padding(32)
     .frame(maxWidth: 520)

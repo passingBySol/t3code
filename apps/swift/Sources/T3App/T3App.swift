@@ -8,9 +8,13 @@ import UniformTypeIdentifiers
 
 @main
 struct T3App: App {
-  @State private var state = AppState()
+  @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
+  @State private var state: AppState
 
   init() {
+    let state = AppState()
+    _state = State(initialValue: state)
+    DesktopShell.shared.attach(state)
     // A SwiftPM executable starts as a background process without a Dock icon.
     NSApplication.shared.setActivationPolicy(.regular)
     NSApplication.shared.activate()
@@ -37,6 +41,7 @@ struct T3App: App {
           if let project = model?.sections.first?.id { model?.startDraft(projectId: project) }
         }
         .shortcut("chat.new", (model?.keybindings ?? []), fallback: KeyboardShortcut("n", modifiers: .command))
+        Button("Add Server…") { NotificationCenter.default.post(name: .addServer, object: nil) }
       }
       CommandMenu("Thread") {
         let model = state.current
@@ -73,6 +78,7 @@ struct RootView: View {
   let state: AppState
   @State private var showingPalette = false
   @State private var addingServer = false
+  private let addServerRequests = NotificationCenter.default.publisher(for: .addServer)
   /// `T3_OPEN_SETTINGS=<page>` opens Settings at launch, for scripted checks.
   @State private var settingsPage = Debug.environment["T3_OPEN_SETTINGS"].flatMap(SettingsPage.init(rawValue:))
   /// The environment Settings edits; the window's selection stays put.
@@ -128,6 +134,7 @@ struct RootView: View {
       .sheet(isPresented: $addingServer) {
         PairingView(state: state) { addingServer = false }
       }
+      .onReceive(addServerRequests) { _ in addingServer = true }
       .background {
         Button("") { showingPalette = true }
           .shortcut("commandPalette.toggle", model.keybindings, fallback: KeyboardShortcut("k", modifiers: .command)).hidden()
@@ -197,6 +204,7 @@ struct CommandPaletteView: View {
       ("New thread in \(section.title)", { model.startDraft(projectId: section.id) })
     }
     list.append(("Archived threads…", { NotificationCenter.default.post(name: .showArchived, object: nil) }))
+    list.append(("Add server or SSH host…", { NotificationCenter.default.post(name: .addServer, object: nil) }))
     list.append(("Pull requests…", { NotificationCenter.default.post(name: .showPullRequests, object: nil) }))
     list.append(("Settings…", { NotificationCenter.default.post(name: .showSettings, object: nil) }))
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -280,6 +288,7 @@ extension Notification.Name {
   static let showArchived = Notification.Name("T3ShowArchived")
   static let showPullRequests = Notification.Name("T3ShowPullRequests")
   static let addProject = Notification.Name("T3AddProject")
+  static let addServer = Notification.Name("T3AddServer")
 }
 
 extension Array {
@@ -334,6 +343,7 @@ struct GeneralSettingsView: View {
       SettingsToggleRow("Notifications", description: "Notify when a thread completes or needs you.", isOn: $notifications)
         .onChange(of: notifications) { _, value in ClientSettings.notifications = value }
     }
+    DesktopShellSettingsSections()
     GeneralServerSettingsSections(model: model)
     SettingsErrorRow(model: model)
   }

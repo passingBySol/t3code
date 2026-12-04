@@ -118,6 +118,8 @@ struct ComposerView: View {
       pasteMonitor = nil
     }
     .task { corpus = await assist.recentPrompts() }
+    .onAppear(perform: takeInbox)
+    .onReceive(NotificationCenter.default.publisher(for: .composerInbox)) { _ in takeInbox() }
     .background {
       Button("") { showingHistory = true }
         .shortcut("composer.searchPromptHistory", bindings, fallback: KeyboardShortcut("r", modifiers: .control)).hidden()
@@ -319,6 +321,13 @@ struct ComposerView: View {
       return true
     }
     return false
+  }
+
+  private func takeInbox() {
+    guard let inbox = ComposerInbox.take() else { return }
+    images += inbox.images
+    if let text = inbox.text { draft = text }
+    focused = true
   }
 
   private func send() {

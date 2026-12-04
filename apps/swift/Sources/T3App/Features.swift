@@ -333,6 +333,8 @@ struct ImageDraft: Identifiable, Equatable {
   let name: String
   let mimeType: String
   let data: Data
+  /// A window capture's `SnapShotSource` (app, window title, accessible text).
+  var source: JSON?
 
   static let maxImageBytes = 10 * 1024 * 1024
   static let maxFileBytes = 50 * 1024 * 1024
@@ -369,10 +371,12 @@ func uploadAttachments(_ drafts: [ImageDraft], connection: RpcConnection) async 
       let url = connection.resolve(relative)
     else { throw RpcError.failure(minted) }
     try await connection.upload(draft.data, to: url, contentType: draft.mimeType)
-    records.append([
+    var record: [String: JSON] = [
       "type": .string(draft.isImage ? "image" : "file"), "id": .string(id), "name": .string(draft.name),
       "mimeType": .string(draft.mimeType), "sizeBytes": .number(Double(draft.data.count)),
-    ])
+    ]
+    if let source = draft.source { record["source"] = source }
+    records.append(.object(record))
   }
   return records
 }
