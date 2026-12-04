@@ -24,8 +24,21 @@ final class TerminalSession {
   @ObservationIgnored let cwd: String
   @ObservationIgnored private let worktreePath: String?
   @ObservationIgnored private var task: Task<Void, Never>?
-  @ObservationIgnored private var size = (cols: 120, rows: 32)
+  /// Keystrokes and resizes, sent one at a time in order by `writer`.
+  @ObservationIgnored private var outgoing: AsyncStream<Outgoing>.Continuation?
+  @ObservationIgnored private var writer: Task<Void, Never>?
+  @ObservationIgnored private var size = Size(cols: 120, rows: 32)
   @ObservationIgnored private var scriptedInput = false
+
+  private struct Size: Equatable {
+    var cols: Int
+    var rows: Int
+  }
+
+  private enum Outgoing {
+    case write(String)
+    case resize(Size)
+  }
 
   static let reset = "\u{1b}c"
   static let historyLimit = 1_000_000
@@ -50,7 +63,7 @@ final class TerminalSession {
   }
 
   func start() {
-    task?.cancel()
+    stop()
     var input = launch
     input["restartIfNotRunning"] = true
     input["resume"] = true
@@ -63,9 +76,25 @@ final class TerminalSession {
         if !Task.isCancelled { self?.error = "\(error)" }
       }
     }
+    let (stream, continuation) = AsyncStream<Outgoing>.makeStream()
+    outgoing = continuation
+    writer = Task { [weak self] in
+      for await item in stream {
+        guard let self else { return }
+        switch item {
+        case .write(let data): await write(data)
+        case .resize(let size): await call("terminal.resize", resizeInput(size))
+        }
+      }
+    }
   }
 
-  func stop() { task?.cancel() }
+  func stop() {
+    task?.cancel()
+    outgoing?.finish()
+    outgoing = nil
+    writer?.cancel()
+  }
 
   private func apply(_ event: JSON) {
     switch event["type"]?.string {
@@ -75,7 +104,10 @@ final class TerminalSession {
       status = event["snapshot"]?["status"]?.string ?? "running"
       if let input = Debug.environment["T3_TERMINAL_INPUT"], !scriptedInput, id == "term-1" {
         scriptedInput = true
-        Task { try? await Task.sleep(for: .seconds(1)); await write(input.replacingOccurrences(of: "\\r", with: "\r")) }
+        Task { [weak self] in
+          try? await Task.sleep(for: .seconds(1))
+          self?.send(input.replacingOccurrences(of: "\\r", with: "\r"))
+        }
       }
     case "output":
       let data = event["data"]?.string ?? ""
@@ -94,13 +126,24 @@ final class TerminalSession {
     }
   }
 
-  func resize(cols: Int, rows: Int) async {
-    guard cols >= 20, rows >= 4, (cols, rows) != size else { return }
-    size = (cols, rows)
+  /// Queues a keystroke behind earlier ones.
+  func send(_ data: String) {
+    guard !data.isEmpty else { return }
+    outgoing?.yield(.write(data))
+  }
+
+  func resize(cols: Int, rows: Int) {
+    let next = Size(cols: cols, rows: rows)
+    guard cols >= 20, rows >= 4, next != size else { return }
+    size = next
+    outgoing?.yield(.resize(next))
+  }
+
+  private func resizeInput(_ size: Size) -> [String: JSON] {
     var input = session
-    input["cols"] = .number(Double(cols))
-    input["rows"] = .number(Double(rows))
-    await call("terminal.resize", input)
+    input["cols"] = .number(Double(size.cols))
+    input["rows"] = .number(Double(size.rows))
+    return input
   }
 
   func write(_ data: String) async {
@@ -156,13 +199,17 @@ final class TerminalModel {
   var active: String?
   var sessions: [String: TerminalSession] = [:]
   /// `subscribeTerminalMetadata`: label and running state per terminal.
-  var summaries: [String: (label: String, running: Bool)] = [:]
+  var summaries: [String: Summary] = [:]
+
+  struct Summary: Equatable {
+    var label: String
+    var running: Bool
+  }
 
   @ObservationIgnored private let connection: RpcConnection
   @ObservationIgnored let threadId: String
   @ObservationIgnored let cwd: String
   @ObservationIgnored private let worktreePath: String?
-  @ObservationIgnored private var metadata: Task<Void, Never>?
   /// Every terminal id the server knows for this thread, so new ids never collide.
   @ObservationIgnored private var serverIds: Set<String> = []
 
@@ -183,24 +230,25 @@ final class TerminalModel {
     return "Terminal"
   }
 
-  func start() {
-    if let saved = Self.layouts[threadId], !saved.groups.isEmpty {
+  /// The drawer's lifetime: restores the layout, follows terminal metadata,
+  /// and on cancellation detaches every shell and saves the layout.
+  func run() async {
+    if let saved = Self.layouts[threadId], !saved.groups.isEmpty, groups.isEmpty {
       groups = saved.groups
       active = saved.active
-      groups.flatMap(\.ids).forEach(attach)
     }
-    metadata = Task { [weak self, connection] in
-      do {
-        for try await events in connection.stream("subscribeTerminalMetadata", payload: [:]) {
-          for event in events { self?.applyMetadata(event) }
-        }
-      } catch {}
-    }
-  }
-
-  func stop() {
-    metadata?.cancel()
+    allIds.forEach(attach)
+    do {
+      for try await events in connection.stream("subscribeTerminalMetadata", payload: [:]) {
+        for event in events { applyMetadata(event) }
+      }
+    } catch {}
+    // The shells stay attached until the drawer goes away, even if metadata ended first.
+    let (closed, continuation) = AsyncStream<Never>.makeStream()
+    for await _ in closed {}
+    continuation.finish()
     sessions.values.forEach { $0.stop() }
+    sessions = [:]
     Self.layouts[threadId] = Layout(groups: groups, active: active)
   }
 
@@ -208,7 +256,7 @@ final class TerminalModel {
     func record(_ summary: JSON) {
       guard summary["threadId"]?.string == threadId, let id = summary["terminalId"]?.string else { return }
       serverIds.insert(id)
-      summaries[id] = (summary["label"]?.string ?? "", summary["hasRunningSubprocess"]?.bool == true)
+      summaries[id] = Summary(label: summary["label"]?.string ?? "", running: summary["hasRunningSubprocess"]?.bool == true)
     }
     switch event["type"]?.string {
     case "snapshot":
@@ -328,18 +376,24 @@ struct TerminalPanel: View {
   let model: TerminalModel
   let close: () -> Void
   @AppStorage("terminalHeight") private var height: Double = 280
+  /// The height while dragging; stored once the drag ends.
+  @State private var liveHeight: Double?
   @State private var dragStart: Double?
 
   var body: some View {
     VStack(spacing: 0) {
       // Drag to resize, like the web drawer's top edge (min 180).
       Color.clear.frame(height: 5).contentShape(.rect)
-        .onHover { inside in if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+        .pointerStyle(.rowResize)
         .gesture(DragGesture(coordinateSpace: .global).onChanged { drag in
           let start = dragStart ?? height
           dragStart = start
-          height = min(max(180, start - drag.translation.height), 900)
-        }.onEnded { _ in dragStart = nil })
+          liveHeight = min(max(180, start - drag.translation.height), 900)
+        }.onEnded { _ in
+          if let liveHeight { height = liveHeight }
+          liveHeight = nil
+          dragStart = nil
+        })
       toolbar
       HStack(spacing: 0) {
         if model.allIds.count > 1 {
@@ -349,11 +403,10 @@ struct TerminalPanel: View {
         panes
       }
     }
-    .frame(height: height)
+    .frame(height: liveHeight ?? height)
     .background(TerminalTheme.background)
     .shortcutAnchor("terminal")
-    .onAppear { model.start() }
-    .onDisappear { model.stop() }
+    .task { await model.run() }
   }
 
   private var toolbar: some View {
@@ -365,20 +418,21 @@ struct TerminalPanel: View {
         Text(status).font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground)
       }
       Spacer()
-      Button { model.split(stacked: false) } label: { Image(systemName: "rectangle.split.2x1") }
+      Button("Split Terminal Horizontally", systemImage: "rectangle.split.2x1") { model.split(stacked: false) }
         .help("Split Terminal Horizontally (\(shortcut("terminal.split", "⌘D")))\(suffix)").disabled(full)
-      Button { model.split(stacked: true) } label: { Image(systemName: "rectangle.split.1x2") }
+      Button("Split Terminal Vertically", systemImage: "rectangle.split.1x2") { model.split(stacked: true) }
         .help("Split Terminal Vertically (\(shortcut("terminal.splitVertical", "⇧⌘D")))\(suffix)").disabled(full)
-      Button { model.newTerminal() } label: { Image(systemName: "plus") }
+      Button("New Terminal", systemImage: "plus") { model.newTerminal() }
         .help("New Terminal (\(shortcut("terminal.new", "⌘N")))")
-      Button { if let id = model.active { Task { await model.sessions[id]?.clear() } } } label: { Image(systemName: "eraser") }
+      Button("Clear", systemImage: "eraser") { if let id = model.active { Task { await model.sessions[id]?.clear() } } }
         .help("Clear")
-      Button { if let id = model.active { Task { await model.sessions[id]?.restart() } } } label: { Image(systemName: "arrow.clockwise") }
+      Button("Restart", systemImage: "arrow.clockwise") { if let id = model.active { Task { await model.sessions[id]?.restart() } } }
         .help("Restart")
-      Button { if let id = model.active { model.close(id) } } label: { Image(systemName: "trash") }
+      Button("Close Terminal", systemImage: "trash") { if let id = model.active { model.close(id) } }
         .help("Close Terminal (\(shortcut("terminal.close", "⌘W")))")
-      Button(action: close) { Image(systemName: "xmark") }.help("Hide the terminal drawer")
+      Button("Hide Terminal Drawer", systemImage: "xmark", action: close).help("Hide the terminal drawer")
     }
+    .labelStyle(.iconOnly)
     .buttonStyle(.borderless)
     .font(.system(size: 12))
     .padding(.horizontal, 8).padding(.vertical, 3)
@@ -424,19 +478,26 @@ private struct TerminalList: View {
             .font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground).padding(.top, 6).padding(.horizontal, 8)
           ForEach(group.ids, id: \.self) { id in
             HStack(spacing: 6) {
-              Button { model.close(id) } label: { Image(systemName: "terminal") }
-                .buttonStyle(.borderless).help("Close \(model.label(id))")
-              Text(model.label(id)).lineLimit(1)
-              Spacer(minLength: 0)
-              if model.summaries[id]?.running == true {
-                Circle().fill(Color.teal).frame(width: 6, height: 6).help("Terminal process running")
+              Button { model.activate(id) } label: {
+                HStack(spacing: 6) {
+                  Image(systemName: "terminal").accessibilityHidden(true)
+                  Text(model.label(id)).lineLimit(1)
+                  Spacer(minLength: 0)
+                  if model.summaries[id]?.running == true {
+                    Circle().fill(Color.teal).frame(width: 6, height: 6).help("Terminal process running")
+                      .accessibilityLabel("Process running")
+                  }
+                }
+                .contentShape(.rect)
               }
+              .buttonStyle(.plain)
+              .accessibilityAddTraits(id == model.active ? .isSelected : [])
+              Button("Close \(model.label(id))", systemImage: "xmark") { model.close(id) }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Close \(model.label(id))")
             }
             .font(Theme.Text.xs)
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(id == model.active ? Theme.accent : .clear, in: .rect(cornerRadius: 5))
-            .contentShape(.rect)
-            .onTapGesture { model.activate(id) }
           }
         }
       }
@@ -529,8 +590,17 @@ struct EmulatorView: NSViewRepresentable {
     return view
   }
 
+  /// Takes focus only when this pane becomes the active one, so clicks
+  /// elsewhere (the composer, a find field) keep theirs on later updates.
   func updateNSView(_ view: T3TerminalView, context: Context) {
-    if focused, view.window != nil, view.window?.firstResponder !== view {
+    let coordinator = context.coordinator
+    guard focused else {
+      coordinator.focused = false
+      return
+    }
+    guard !coordinator.focused, view.window != nil else { return }
+    coordinator.focused = true
+    if view.window?.firstResponder !== view {
       DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
     }
   }
@@ -549,20 +619,23 @@ struct EmulatorView: NSViewRepresentable {
   final class Coordinator: NSObject, TerminalViewDelegate {
     let session: TerminalSession
     let model: TerminalModel
+    /// `focused` as of the last update, to act only on its rising edge.
+    var focused = false
     init(session: TerminalSession, model: TerminalModel) {
       self.session = session
       self.model = model
     }
 
+    // SwiftTerm calls these on the main thread; queuing synchronously keeps keystrokes in order.
     func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
       let text = String(decoding: data, as: UTF8.self)
       let session = session
-      Task { @MainActor in await session.write(text) }
+      MainActor.assumeIsolated { session.send(text) }
     }
 
     func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
       let session = session
-      Task { @MainActor in await session.resize(cols: newCols, rows: newRows) }
+      MainActor.assumeIsolated { session.resize(cols: newCols, rows: newRows) }
     }
 
     /// ⌘-click on a URL or path (`isTerminalLinkActivation`).
