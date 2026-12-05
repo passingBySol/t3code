@@ -229,7 +229,7 @@ import T3Core
       PaletteItem(
         id: "action:add-project", title: "Add project", icon: .symbol("folder.badge.plus"),
         searchTerms: ["add project", "folder", "directory", "browse", "clone", "remote", "repository", "repo", "git", "url", "environment"],
-        action: .run { perform { NotificationCenter.default.post(name: .addProject, object: model?.key) } }))
+        action: .run { perform { NotificationCenter.default.post(name: .addProject, object: nil) } }))
     items.append(
       PaletteItem(
         id: "action:change-theme", title: "Change theme", icon: .symbol("paintpalette"),

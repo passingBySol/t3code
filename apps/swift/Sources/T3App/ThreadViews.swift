@@ -738,12 +738,15 @@ struct DiffLineView: View {
 struct DraftView: View {
   @Bindable var model: AppModel
   let projectId: String
+  /// The server the thread starts on, when there are several.
+  var serverLabel: String?
 
   var body: some View {
     VStack(spacing: 0) {
       ContentUnavailableView(
         "New thread", systemImage: "square.and.pencil",
-        description: Text("in \(model.project(projectId)?["title"]?.string ?? "project")"))
+        description: Text(
+          "in \(model.project(projectId)?["title"]?.string ?? "project")" + (serverLabel.map { " on \($0)" } ?? "")))
       HStack(spacing: Zoom.px(10)) {
         Picker("Workspace", selection: $model.draftUsesWorktree) {
           Text("Project folder").tag(false)

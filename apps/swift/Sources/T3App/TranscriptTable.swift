@@ -262,9 +262,6 @@ struct TranscriptTable: NSViewRepresentable {
       let firstLayout = lane.width <= 1 && next.width > 1
       let traceStart = CACurrentMediaTime()
       defer { if widthChanged || force { Debug.trace(String(format: "lane %.0f→%.0f relayout %.1fms stale %d", lane.width, next.width, (CACurrentMediaTime() - traceStart) * 1000, stale.count)) } }
-      // Rows mounted before the first layout (a loaded thread shown again) were
-      // measured at a 1pt lane; they re-measure at once, not as a live resize.
-      let firstLayout = lane.width <= 1
       lane = next
       table.tableColumns.first?.width = scrollView.contentView.bounds.width
       // Rebuilding every cached row before the first frame made zooming lag;

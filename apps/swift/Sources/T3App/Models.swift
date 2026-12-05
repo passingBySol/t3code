@@ -209,6 +209,9 @@ struct ThreadRow: Identifiable, Equatable {
   let projectId: String?
   let branch: String?
   let worktreePath: String?
+  /// For "Fork to": a thread without a run has nothing to carry over.
+  let hasRun: Bool
+  let modelSelection: JSON
 
   init(_ thread: JSON, environment: String, subagents: Int = 0) {
     self.subagents = subagents
@@ -224,6 +227,8 @@ struct ThreadRow: Identifiable, Equatable {
     projectId = thread["projectId"]?.string
     branch = thread["branch"]?.string
     worktreePath = thread["worktreePath"]?.string
+    hasRun = thread["latestRunId"].map { !$0.isNull } ?? false
+    modelSelection = thread["modelSelection"] ?? .null
   }
 }
 
@@ -796,15 +801,49 @@ final class AppModel {
     }
   }
 
-  /// The reverse of the last settle, snooze, unpin or archive (showThreadUndoNotice.ts).
-  @ObservationIgnored private var lastUndo: (action: ThreadAction, threadId: String, at: Date)?
+  /// The reverses of the latest run of one kind of action, settle, snooze,
+  /// unpin or archive, for five seconds (showThreadUndoNotice.ts).
+  @ObservationIgnored private var undos: [(action: ThreadAction, threadId: String)] = []
+  @ObservationIgnored private var undoExpiry: Task<Void, Never>?
+  /// "Settled 2 threads" while `undos` lasts, for the sidebar footer.
+  private(set) var undoNotice: String?
 
   /// `thread.undo`: false when nothing was done in the last five seconds.
   func undoLastAction() -> Bool {
-    guard let undo = lastUndo, Date().timeIntervalSince(undo.at) < 5 else { return false }
-    lastUndo = nil
-    Task { await perform(undo.action, threadId: undo.threadId) }
+    guard !undos.isEmpty else { return false }
+    let pending = undos
+    clearUndo()
+    Task { for undo in pending { await perform(undo.action, threadId: undo.threadId) } }
     return true
+  }
+
+  private func recordUndo(_ action: ThreadAction, threadId: String) {
+    guard let reverse = action.undo, let verb = Self.undoVerb(action) else { return }
+    if undoNotice?.hasPrefix(verb) != true { undos = [] }
+    undos.append((reverse, threadId))
+    undoNotice = "\(verb) \(undos.count) thread\(undos.count == 1 ? "" : "s")"
+    undoExpiry?.cancel()
+    undoExpiry = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(5))
+      guard !Task.isCancelled else { return }
+      self?.clearUndo()
+    }
+  }
+
+  private func clearUndo() {
+    undos = []
+    undoNotice = nil
+    undoExpiry?.cancel()
+  }
+
+  private static func undoVerb(_ action: ThreadAction) -> String? {
+    switch action {
+    case .settle: "Settled"
+    case .snooze: "Snoozed"
+    case .unpin: "Unpinned"
+    case .archive: "Archived"
+    default: nil
+    }
   }
 
   func perform(_ action: ThreadAction, threadId: String) async {
@@ -814,7 +853,7 @@ final class AppModel {
     do {
       _ = try await connection.call("orchestration.dispatchCommand", payload: .object(command))
       actionError = nil
-      if let reverse = action.undo { lastUndo = (reverse, threadId, Date()) }
+      recordUndo(action, threadId: threadId)
       if case .delete = action, selectedThreadId == threadId { open(threadId: nil) }
       if case .archive = action, selectedThreadId == threadId { open(threadId: nil) }
       switch action {
@@ -826,8 +865,48 @@ final class AppModel {
     }
   }
 
-  func open(threadId: String?) {
-    if threadId != nil {
+  /// threadForkTargets.ts `resolveThreadForkTargets`: each ready provider
+  /// instance, on the thread's model when it is the thread's own instance,
+  /// else the instance default. Empty without `threadForkToProvider` or a run.
+  func forkTargets(_ thread: ThreadRow) -> [(label: String, selection: JSON)] {
+    guard capabilities["threadForkToProvider"]?.bool == true, thread.hasRun else { return [] }
+    let own = thread.modelSelection
+    return (config["providers"]?.array ?? []).compactMap { provider in
+      guard provider["enabled"]?.bool != false, provider["availability"]?.string != "unavailable",
+        provider["status"]?.string == "ready", let instance = provider["instanceId"]?.string
+      else { return nil }
+      let models = provider["models"]?.array ?? []
+      let slugs = models.compactMap { $0["slug"]?.string }
+      if own["instanceId"]?.string == instance, let model = own["model"]?.string, slugs.contains(model) {
+        return (provider["displayName"]?.string ?? instance, own)
+      }
+      let builtIn = models.filter { $0["isCustom"]?.bool != true }
+      guard
+        let model = (builtIn.first { $0["isDefault"]?.bool == true } ?? builtIn.first ?? models.first)?["slug"]?.string
+      else { return nil }
+      return (provider["displayName"]?.string ?? instance, ["instanceId": .string(instance), "model": .string(model)])
+    }
+  }
+
+  /// `useForkThreadTo`: forks, then opens the fork.
+  func fork(threadId: String, to selection: JSON) async {
+    guard let connection else { return }
+    let target = UUID().uuidString.lowercased()
+    var command = ThreadCommands.forkTo(sourceThreadId: threadId, targetThreadId: target, modelSelection: selection)
+    command["commandId"] = .string(UUID().uuidString.lowercased())
+    do {
+      _ = try await connection.call("orchestration.dispatchCommand", payload: .object(command))
+      actionError = nil
+      open(threadId: target)
+    } catch {
+      actionError = "Could not fork thread: \(error)"
+    }
+  }
+
+  /// `visit` is false when a reconnect reattaches the open thread: that is no
+  /// visit, so it neither marks the thread read nor selects this environment.
+  func open(threadId: String?, visit: Bool = true) {
+    if threadId != nil, visit {
       draftProjectId = nil
       onActivate?()
     }
@@ -841,7 +920,7 @@ final class AppModel {
     thread = model
     model.start()
     // Opening a thread marks it read, as the web client does.
-    Task { await perform(.visit, threadId: threadId) }
+    if visit { Task { await perform(.visit, threadId: threadId) } }
   }
 
   private func publishShell() {
@@ -1588,8 +1667,14 @@ final class AppState {
   func label(_ environment: AppModel) -> String {
     let base = environment.label
     guard environments.contains(where: { $0 !== environment && $0.label == base }) else { return base }
+    return "\(base) (\(address(environment)))"
+  }
+
+  /// Where the server is: host and port, or the SSH host behind a local tunnel.
+  func address(_ environment: AppModel) -> String {
     let url = environment.server.httpBase
-    return "\(base) (\(url.host ?? ""):\(url.port.map(String.init) ?? ""))"
+    if let target = SshEnvironments.shared.target(for: url) { return target.hostSpec }
+    return [url.host, url.port.map(String.init)].compactMap { $0 }.joined(separator: ":")
   }
 
   func rebuildSidebar() {

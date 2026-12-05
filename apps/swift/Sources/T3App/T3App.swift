@@ -165,7 +165,7 @@ struct RootView: View {
       },
       "thread.settle": { thread(row(\.settled) ? .unsettle : .settle) },
       "thread.pin": { thread(row(\.pinned) ? .unpin : .pin) },
-      "thread.undo": model.undoLastAction,
+      "thread.undo": { state.environments.contains { $0.undoLastAction() } },
       "usage.open": { settings(.usage) },
       "theme.select": { palette(.changeTheme) },
       "appearance.cycle": {
@@ -273,7 +273,7 @@ struct RootView: View {
         assist: model.composerAssist(projectId: thread.projectId, cwd: thread.worktreePath)
       ).id(model.key + thread.threadId)
     } else if let projectId = model.draftProjectId {
-      DraftView(model: model, projectId: projectId)
+      DraftView(model: model, projectId: projectId, serverLabel: state.environments.count > 1 ? state.label(model) : nil)
     } else {
       ContentUnavailableView(
         "No thread selected", systemImage: "bubble.left.and.text.bubble.right",

@@ -23,7 +23,13 @@ struct ServersSidebar: View {
     .navigationSplitViewColumnWidth(min: Zoom.px(220), ideal: Zoom.px(280))
     .onChange(of: Zoom.shared.factor) { old, new in SidebarColumn.rescale(by: new / old) }
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      if let model = state.current { SidebarFooter(model: model, addServer: addServer) }
+      VStack(spacing: 0) {
+        if let model = state.environments.first(where: { $0.undoNotice != nil }) {
+          UndoNotice(model: model).padding(.horizontal, Zoom.px(8))
+        }
+        if let model = state.current { SidebarFooter(model: model, addServer: addServer) }
+      }
+      .background(Theme.sidebar)
     }
   }
 }
@@ -130,7 +136,7 @@ struct SidebarSearchHeader: View {
       .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
       .onHover { hovered = $0 }
       SidebarIconButton(icon: "folder.badge.plus", label: "Add project", size: 28) {
-        NotificationCenter.default.post(name: .addProject, object: state.current?.key)
+        NotificationCenter.default.post(name: .addProject, object: nil)
       }
       SidebarIconButton(icon: "square.and.pencil", label: "New thread", size: 28) {
         guard let model = state.current else { return }
@@ -175,7 +181,8 @@ struct SidebarView: View {
   /// Trimmed title filter; empty shows every thread.
   let query: String
   var step = SidebarStep()
-  /// "<shelf>|<section>" for shelves toggled away from their default (settled collapsed, working open).
+  /// "<shelf>|<section>" for shelves toggled away from their default (snoozed
+  /// and settled collapsed, working open).
   @State private var shelfToggles: Set<String> = []
   @AppStorage("sidebar.collapsedProjects") private var collapsedProjects = ""
   @AppStorage("sidebar.projectColors") private var projectColors = ""
@@ -191,6 +198,15 @@ struct SidebarView: View {
   @State private var renamingProject: ProjectSection?
   @State private var projectTitle = ""
   @State private var removingProject: ProjectSection?
+  @State private var customSnoozing: ThreadRow?
+  /// The section whose color popover is open (from the hover button or the menu).
+  @State private var colorPicking: String?
+  @State private var removingServer: AppModel?
+  /// Add project with several servers: which one it goes to.
+  @State private var choosingProjectServer = false
+  @State private var projectTarget: AppModel?
+  /// A selected thread to reveal once its row exists (a new thread arrives after its selection).
+  @State private var pendingReveal: String?
   /// Clicking a row focuses the list, so ↑/↓ then move between threads like a native list.
   @FocusState private var focused: Bool
   @State private var hoverCard = ThreadHoverCard()
@@ -230,13 +246,42 @@ struct SidebarView: View {
         return .handled
       }
       .onChange(of: step) { move(step.delta, proxy: proxy) }
+      .onChange(of: state.selectionTag) { _, tag in
+        pendingReveal = tag
+        reveal(proxy: proxy)
+      }
+      .onChange(of: state.sidebar) { reveal(proxy: proxy) }
     }
-    .alert("Add project", isPresented: $addingProject) {
+    .alert("Add project on \(projectTarget.map(state.label) ?? "the server")", isPresented: $addingProject) {
       TextField("Folder path on the server", text: $projectPath)
-      Button("Add") { Task { await state.current?.addProject(path: projectPath, title: nil) } }
+      Button("Add") { Task { await projectTarget?.addProject(path: projectPath, title: nil) } }
       Button("Cancel", role: .cancel) {}
     } message: {
       Text("The server is on another machine, so enter the folder's path there.")
+    }
+    .confirmationDialog("Add a project on which server?", isPresented: $choosingProjectServer) {
+      ForEach(state.environments, id: \.key) { environment in
+        Button(state.label(environment)) { addProject(environment) }
+      }
+    }
+    .confirmationDialog(
+      "Remove \(removingServer.map(state.label) ?? "server") from this device?",
+      isPresented: Binding(get: { removingServer != nil }, set: { if !$0 { removingServer = nil } })
+    ) {
+      if let server = removingServer {
+        Button("Remove", role: .destructive) { state.remove(server) }
+      }
+    } message: {
+      Text("This forgets its pairing, credentials, and cached threads here.")
+    }
+    .sheet(item: $customSnoozing) { thread in
+      CustomSnoozeSheet(
+        title: thread.title,
+        snooze: { until in
+          customSnoozing = nil
+          run(.snooze(until: until), thread)
+        },
+        cancel: { customSnoozing = nil })
     }
     .alert("Rename project", isPresented: Binding(get: { renamingProject != nil }, set: { if !$0 { renamingProject = nil } })) {
       TextField("Title", text: $projectTitle)
@@ -269,8 +314,15 @@ struct SidebarView: View {
     .onDisappear { hoverCard.tearDown() }
     .onReceive(NotificationCenter.default.publisher(for: .showArchived)) { _ in showingArchived = true }
     .onReceive(NotificationCenter.default.publisher(for: .showPullRequests)) { _ in showingPullRequests = true }
+    // With several servers the web asks which one first.
     .onReceive(NotificationCenter.default.publisher(for: .addProject)) { note in
-      if let model = (note.object as? String).flatMap(state.environment) { addProject(model) }
+      if let model = (note.object as? String).flatMap(state.environment) {
+        addProject(model)
+      } else if state.environments.count > 1 {
+        choosingProjectServer = true
+      } else if let model = state.current {
+        addProject(model)
+      }
     }
     .sheet(isPresented: $showingPullRequests) {
       if let model = state.current { PullRequestsView(model: model) { showingPullRequests = false } }
@@ -324,8 +376,13 @@ struct SidebarView: View {
         Button { state.selectedKey = environment.key } label: {
           HStack(spacing: Zoom.px(6)) {
             Image(systemName: "server.rack").foregroundStyle(Theme.mutedForeground).accessibilityHidden(true)
-            Text(state.label(environment)).lineLimit(1)
-              .fontWeight(environment.key == state.current?.key ? .semibold : .regular)
+            // Two servers often share a machine name; the address tells them apart.
+            VStack(alignment: .leading, spacing: 0) {
+              Text(environment.label).lineLimit(1)
+                .fontWeight(environment.key == state.current?.key ? .semibold : .regular)
+              Text(state.address(environment)).font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground)
+                .lineLimit(1).truncationMode(.middle)
+            }
             Spacer(minLength: 0)
             if let tunnel {
               Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.warning).accessibilityLabel(tunnel)
@@ -338,7 +395,7 @@ struct SidebarView: View {
           }
           .font(Theme.Text.xs)
           .padding(.horizontal, Zoom.px(10))
-          .frame(height: Zoom.px(28))
+          .frame(minHeight: Zoom.px(36))
           .contentShape(Rectangle())
           .accessibilityElement(children: .combine)
         }
@@ -346,7 +403,7 @@ struct SidebarView: View {
         .accessibilityAddTraits(environment.key == state.current?.key ? .isSelected : [])
         .help(tunnel ?? "New projects and the footer act on the selected server")
         .contextMenu {
-          Button("Remove server", role: .destructive) { state.remove(environment) }
+          Button("Remove server…", role: .destructive) { removingServer = environment }
         }
       }
     }
@@ -357,16 +414,22 @@ struct SidebarView: View {
     let open = expanded || !query.isEmpty
     let reorders = query.isEmpty
     let settledOpen = !query.isEmpty || shelfToggles.contains("settled|\(section.id)")
+    let snoozedOpen = !query.isEmpty || shelfToggles.contains("snoozed|\(section.id)")
     let workingOpen = !shelfToggles.contains("working|\(section.id)")
     return VStack(alignment: .leading, spacing: 1) {
       ProjectHeader(
         section: section, expanded: open, color: color,
+        picking: Binding(
+          get: { colorPicking == section.id },
+          set: { colorPicking = $0 ? section.id : colorPicking == section.id ? nil : colorPicking }),
         toggle: { toggleProject(section.id) },
         newThread: { owner?.startDraft(projectId: section.representative.projectId) },
         setColor: { setColor($0, for: section.id) }
       )
       .contextMenu {
         Button("New thread") { owner?.startDraft(projectId: section.representative.projectId) }
+        Button("Set color…") { colorPicking = section.id }
+        Divider()
         Button("Rename project…") {
           projectTitle = section.title
           renamingProject = section
@@ -389,14 +452,17 @@ struct SidebarView: View {
           Text("No active threads").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground.opacity(0.7))
             .padding(.horizontal, Zoom.px(10)).frame(height: Zoom.px(28))
         }
-        ForEach(section.snoozed) { row($0, .snoozed, now: now, section: section, siblings: nil) }
+        if !section.snoozed.isEmpty {
+          ShelfDivider(label: "Snoozed", count: section.snoozed.count, expanded: snoozedOpen, tint: Theme.info) {
+            toggleShelf("snoozed|\(section.id)")
+          }
+          ForEach(shown(section.snoozed, open: snoozedOpen)) { row($0, .snoozed, now: now, section: section, siblings: nil) }
+        }
         if !section.settled.isEmpty {
           ShelfDivider(label: "Settled", count: section.settled.count, expanded: settledOpen) {
             toggleShelf("settled|\(section.id)")
           }
-          if settledOpen {
-            ForEach(section.settled) { row($0, .settled, now: now, section: section, siblings: nil) }
-          }
+          ForEach(shown(section.settled, open: settledOpen)) { row($0, .settled, now: now, section: section, siblings: nil) }
         }
       }
     }
@@ -416,17 +482,16 @@ struct SidebarView: View {
   private func row(_ thread: ThreadRow, _ shelf: Shelf, now: Date, section: ProjectSection, siblings: [ThreadRow]?)
     -> some View
   {
-    Button {
-      state.select(tag: thread.id)
-      focused = true
-    } label: {
-      ThreadRowView(
-        thread: thread, time: RowTime.label(shelf == .settled ? thread.settledAt : thread.activityAt, now: now),
-        shelf: shelf, active: thread.id == state.selectionTag
-      )
-      .equatable()
-    }
-    .buttonStyle(.plain)
+    SidebarThreadRow(
+      thread: thread, time: RowTime.label(shelf == .settled ? thread.settledAt : thread.activityAt, now: now),
+      shelf: shelf, active: thread.id == state.selectionTag,
+      select: {
+        state.select(tag: thread.id)
+        focused = true
+      },
+      perform: { run($0, thread) },
+      customSnooze: { customSnoozing = thread }
+    )
     .accessibilityAddTraits(thread.id == state.selectionTag ? .isSelected : [])
     .onContinuousHover { phase in
       switch phase {
@@ -452,6 +517,16 @@ struct SidebarView: View {
     }
     .contextMenu {
       // threadActionMenu.logic.ts, trimmed to the actions this app keeps.
+      let forkTargets = state.environment(thread.environment)?.forkTargets(thread) ?? []
+      if !forkTargets.isEmpty {
+        Menu("Fork to") {
+          ForEach(forkTargets, id: \.label) { target in
+            Button(target.label) {
+              Task { await state.environment(thread.environment)?.fork(threadId: thread.threadId, to: target.selection) }
+            }
+          }
+        }
+      }
       if shelf == .pinned {
         action("Unpin thread", .unpin, thread)
       } else {
@@ -466,9 +541,7 @@ struct SidebarView: View {
         action("Wake thread", .unsnooze, thread)
       } else {
         Menu("Snooze") {
-          ForEach(SnoozePreset.all(now: Date()), id: \.label) { preset in
-            action("\(preset.label) (\(preset.when))", .snooze(until: preset.until), thread)
-          }
+          SnoozeMenuItems(snooze: { run(.snooze(until: $0), thread) }, custom: { customSnoozing = thread })
         }
       }
       Divider()
@@ -477,6 +550,7 @@ struct SidebarView: View {
         renaming = thread
       }
       action("Regenerate title", .regenerateTitle, thread)
+      action("Mark unread", .markUnread, thread)
       Divider()
       Menu("Copy") {
         if let path = thread.worktreePath ?? workspaceRoot(of: thread) {
@@ -508,14 +582,16 @@ struct SidebarView: View {
   }
 
   private func action(_ title: String, _ action: ThreadAction, _ thread: ThreadRow) -> some View {
-    Button(title) {
-      if let ask = ThreadActionConfirmation.needed(
-        for: action, title: thread.title, environment: thread.environment, threadId: thread.threadId)
-      {
-        confirming = ask
-      } else {
-        Task { await state.environment(thread.environment)?.perform(action, threadId: thread.threadId) }
-      }
+    Button(title) { run(action, thread) }
+  }
+
+  private func run(_ action: ThreadAction, _ thread: ThreadRow) {
+    if let ask = ThreadActionConfirmation.needed(
+      for: action, title: thread.title, environment: thread.environment, threadId: thread.threadId)
+    {
+      confirming = ask
+    } else {
+      Task { await state.environment(thread.environment)?.perform(action, threadId: thread.threadId) }
     }
   }
 
@@ -530,15 +606,37 @@ struct SidebarView: View {
     return shown.threadCount > 0 ? shown : nil
   }
 
+  /// Sidebar.tsx `routeThreadOnly`: a closed shelf still shows the open thread.
+  private func shown(_ rows: [ThreadRow], open: Bool) -> [ThreadRow] {
+    open ? rows : rows.filter { $0.id == state.selectionTag }
+  }
+
   /// Threads in on-screen order: collapsed projects and closed shelves hide theirs.
   private var visibleRows: [ThreadRow] {
     let collapsed = Set(collapsedProjects.split(separator: "\n").map(String.init))
     return state.sidebar.compactMap(filtered).flatMap { section -> [ThreadRow] in
       guard !collapsed.contains(section.id) || !query.isEmpty else { return [] }
       let working = shelfToggles.contains("working|\(section.id)") ? [] : section.working
-      let settled = !query.isEmpty || shelfToggles.contains("settled|\(section.id)") ? section.settled : []
-      return section.pinned + working + section.active + section.snoozed + settled
+      let snoozed = shown(section.snoozed, open: !query.isEmpty || shelfToggles.contains("snoozed|\(section.id)"))
+      let settled = shown(section.settled, open: !query.isEmpty || shelfToggles.contains("settled|\(section.id)"))
+      return section.pinned + working + section.active + snoozed + settled
     }
+  }
+
+  /// Expands the project holding the selected thread and scrolls to it, as the
+  /// web reveals the route's thread (a new thread in a collapsed project, say).
+  private func reveal(proxy: ScrollViewProxy) {
+    guard let tag = pendingReveal else { return }
+    guard let section = state.sidebar.first(where: { section in
+      (section.pinned + section.working + section.active + section.snoozed + section.settled).contains { $0.id == tag }
+    }) else { return }
+    pendingReveal = nil
+    var ids = Set(collapsedProjects.split(separator: "\n").map(String.init))
+    if ids.remove(section.id) != nil { collapsedProjects = ids.sorted().joined(separator: "\n") }
+    if shelfToggles.contains("working|\(section.id)"), section.working.contains(where: { $0.id == tag }) {
+      shelfToggles.remove("working|\(section.id)")
+    }
+    DispatchQueue.main.async { proxy.scrollTo(tag) }
   }
 
   /// Opens the next or previous visible thread; stops at either end, like a list.
@@ -570,6 +668,7 @@ struct SidebarView: View {
 
   /// A local server can use this Mac's folder picker; a remote one needs its own path.
   private func addProject(_ model: AppModel) {
+    projectTarget = model
     guard model.serverIsLocal else {
       projectPath = ""
       addingProject = true
@@ -579,8 +678,12 @@ struct SidebarView: View {
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.prompt = "Add Project"
-    if panel.runModal() == .OK, let url = panel.url {
-      Task { await model.addProject(path: url.path, title: nil) }
+    if state.environments.count > 1 { panel.message = "Add a project on \(state.label(model))" }
+    // After the server dialog has closed, so the panel is not opened under it.
+    DispatchQueue.main.async {
+      if panel.runModal() == .OK, let url = panel.url {
+        Task { await model.addProject(path: url.path, title: nil) }
+      }
     }
   }
 
@@ -618,11 +721,12 @@ struct ProjectHeader: View {
   let section: ProjectSection
   let expanded: Bool
   let color: UInt32?
+  /// The color popover, also opened from the header's menu.
+  @Binding var picking: Bool
   let toggle: () -> Void
   let newThread: () -> Void
   let setColor: (UInt32?) -> Void
   @State private var hovered = false
-  @State private var picking = false
 
   var body: some View {
     let live = section.pinned.count + section.active.count + section.working.count
@@ -716,6 +820,8 @@ struct ShelfDivider: View {
   let label: String
   let count: Int
   let expanded: Bool
+  /// The snoozed shelf reads in the info tone.
+  var tint = Theme.mutedForeground.opacity(0.6)
   let action: () -> Void
 
   var body: some View {
@@ -728,7 +834,7 @@ struct ShelfDivider: View {
           .rotationEffect(.degrees(expanded ? 0 : 180))
       }
       .font(.scaled(12, weight: .medium))
-      .foregroundStyle(Theme.mutedForeground.opacity(0.6))
+      .foregroundStyle(tint)
       .padding(.horizontal, Zoom.px(8))
       .frame(height: Zoom.px(32))
       .contentShape(Rectangle())
@@ -784,10 +890,13 @@ struct ThreadRowView: View, Equatable {
   let time: String
   let shelf: Shelf
   let active: Bool
+  /// The hover actions sit where the time is.
+  var hidesTime = false
   @State private var hovered = false
 
   nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.thread == rhs.thread && lhs.time == rhs.time && lhs.shelf == rhs.shelf && lhs.active == rhs.active
+      && lhs.hidesTime == rhs.hidesTime
   }
 
   var body: some View {
@@ -826,7 +935,8 @@ struct ThreadRowView: View, Equatable {
       Text(time)
         .font(Theme.Text.xs).monospacedDigit()
         .foregroundStyle(Theme.mutedForeground.opacity(settled && !hovered ? 0.7 : 1))
-        .frame(minWidth: Zoom.px(28), alignment: .trailing)
+        .frame(minWidth: Zoom.px(hidesTime ? 44 : 28), alignment: .trailing)
+        .opacity(hidesTime ? 0 : 1)
     }
     .padding(.leading, Zoom.px(10))
     .padding(.trailing, Zoom.px(8))
