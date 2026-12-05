@@ -76,7 +76,9 @@ public enum PromptRail {
     guard let markdown else { return nil }
     let text = MarkdownBlock.parse(String(markdown.prefix(1_500))).map { block -> String in
       switch block {
-      case .code(let code): return code
+      case .code(_, let code): return code
+      case .table(let table): return (table.header + table.rows.joined()).joined(separator: " ")
+      case .rule: return ""
       case .heading(_, let text), .paragraph(let text), .listItem(_, _, let text), .quote(let text):
         let inline = try? AttributedString(
           markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible))

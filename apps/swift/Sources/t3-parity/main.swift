@@ -504,24 +504,70 @@ if bench {
 func checkIncrementalMarkdown(_ directory: URL) throws -> (checked: Int, failed: Int) {
   let threads = directory.deletingLastPathComponent().appendingPathComponent("threads")
   var checked = 0, failed = 0
+  func check(_ text: String, step: Int) {
+    let utf8 = Array(text.utf8)
+    var checkpoint: MarkdownBlock.Checkpoint?
+    var end = 0
+    while end < utf8.count {
+      end = min(utf8.count, end + step)
+      guard let prefix = String(bytes: utf8[..<end], encoding: .utf8) else { continue }
+      let resumed = MarkdownBlock.parse(prefix, resume: checkpoint)
+      checkpoint = resumed.checkpoint
+      checked += 1
+      if resumed.blocks != MarkdownBlock.parse(prefix) { failed += 1 }
+    }
+  }
   for file in try FileManager.default.contentsOfDirectory(atPath: threads.path) {
     let snapshot = try JSON.parse(Data(contentsOf: threads.appendingPathComponent(file)))
     for item in snapshot["projection"]?["turnItems"]?.array ?? [] {
       guard item["type"]?.string == "assistant_message", let text = item["text"]?.string else { continue }
-      let utf8 = Array(text.utf8)
-      var checkpoint: MarkdownBlock.Checkpoint?
-      var end = 0
-      while end < utf8.count {
-        end = min(utf8.count, end + 1 + utf8.count / 37)
-        guard let prefix = String(bytes: utf8[..<end], encoding: .utf8) else { continue }
-        let resumed = MarkdownBlock.parse(prefix, resume: checkpoint)
-        checkpoint = resumed.checkpoint
-        checked += 1
-        if resumed.blocks != MarkdownBlock.parse(prefix) { failed += 1 }
-      }
+      check(text, step: 1 + text.utf8.count / 37)
     }
   }
+  // Recorded replies rarely hold tables or nested fences; stream this one a byte at a time.
+  check(gfmSample, step: 1)
   return (checked, failed)
+}
+
+let gfmSample = """
+  Intro with ~~strike~~.
+  Title
+  ===
+
+  | Name | Count |
+  | :--- | ----: |
+  | a \\| b | `1` |
+  | c |
+
+  - [x] done
+  - [ ] todo
+    lazy line
+  > quote one
+  > quote two
+  ---
+  ````md
+  ```swift
+  let x = 1
+  ```
+  ````
+  # Heading ##
+  """
+
+/// The GFM block shapes the web renders, from one parse of `gfmSample`.
+func checkGFMBlocks() -> Bool {
+  let expected: [MarkdownBlock] = [
+    .heading(level: 1, text: "Intro with ~~strike~~.\nTitle"),
+    .table(.init(alignments: [.leading, .trailing], header: ["Name", "Count"], rows: [["a | b", "`1`"], ["c", ""]])),
+    .listItem(marker: "[x]", indent: 0, text: "done"),
+    .listItem(marker: "[ ]", indent: 0, text: "todo\nlazy line"),
+    .quote("quote one\nquote two"),
+    .rule,
+    .code(language: "md", text: "```swift\nlet x = 1\n```"),
+    .heading(level: 1, text: "Heading"),
+  ]
+  let actual = MarkdownBlock.parse(gfmSample)
+  if actual != expected { print("GFM blocks: FAIL\n\(actual)") }
+  return actual == expected
 }
 
 // JSON.stringify output with lone surrogates must still parse (binary command output).
@@ -534,7 +580,10 @@ print(surrogatesOK ? "lone-surrogate JSON repair: ok" : "lone-surrogate JSON rep
 let markdown = try checkIncrementalMarkdown(directory)
 print("\(markdown.checked - markdown.failed)/\(markdown.checked) streamed markdown prefixes match a full parse")
 
-var failures = markdown.failed + (surrogatesOK ? 0 : 1)
+let gfmOK = checkGFMBlocks()
+print(gfmOK ? "GFM blocks: ok" : "GFM blocks: FAIL")
+
+var failures = markdown.failed + (surrogatesOK ? 0 : 1) + (gfmOK ? 0 : 1)
 for file in files {
   let testCase = try JSON.parse(Data(contentsOf: directory.appendingPathComponent(file)))
   let expectedURL = directory.appendingPathComponent(

@@ -35,6 +35,7 @@ struct T3App: App {
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { FrameMeter.shared.start() }
     Debug.scheduleInput()
     Debug.watchCommandFile()
+    DispatchQueue.main.async { MarkdownPreview.openIfRequested() }
   }
 
   var body: some Scene {

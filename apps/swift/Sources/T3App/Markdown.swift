@@ -11,14 +11,30 @@ import T3Core
   private static var cache: [String: [MarkdownBlock]] = [:]
   private static var inlineCache: [String: AttributedString] = [:]
 
+  private static var codeCache: [String: (language: String, value: AttributedString)] = [:]
+
   static func inline(_ text: String) -> AttributedString {
     if let hit = inlineCache[text] { return hit }
-    let value =
+    var value =
       (try? AttributedString(
         markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(text)
+    // `Text` draws no inline images; their alt text links to the image instead.
+    for (url, range) in value.runs[\.imageURL] {
+      if let url { value[range].link = url }
+    }
     if inlineCache.count >= 10_000 { inlineCache.removeAll(keepingCapacity: true) }
     inlineCache[text] = value
+    return value
+  }
+
+  /// Highlighted once per distinct code text; a streaming reply re-highlights
+  /// only its growing last block, since finished blocks keep their text.
+  static func code(_ text: String, language: String) -> AttributedString {
+    if let hit = codeCache[text], hit.language == language { return hit.value }
+    let value = SyntaxColors.attributed(text, language: language)
+    if codeCache.count >= 500 { codeCache.removeAll(keepingCapacity: true) }
+    codeCache[text] = (language, value)
     return value
   }
 
@@ -54,13 +70,22 @@ struct MarkdownView: View {
         case .heading(let level, let text):
           Text(Self.inline(text))
             .font(.scaled(level == 1 ? 20 : level == 2 ? 18 : level == 3 ? 16 : 14, weight: .semibold))
-            .foregroundStyle(Theme.foreground)
+            .foregroundStyle(level == 6 ? Theme.mutedForeground : Theme.foreground)
             .padding(.top, Zoom.px(6))
         case .paragraph(let text):
           Text(Self.inline(text))
         case .listItem(let marker, let indent, let text):
           HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(indent > 0 && marker == "•" ? "◦" : marker).frame(width: Zoom.px(20), alignment: .leading)
+            Group {
+              if marker == "[ ]" || marker == "[x]" {
+                Image(systemName: marker == "[x]" ? "checkmark.square.fill" : "square")
+                  .foregroundStyle(marker == "[x]" ? Theme.primary : Theme.mutedForeground)
+                  .accessibilityLabel(marker == "[x]" ? "Done" : "Not done")
+              } else {
+                Text(indent > 0 && marker == "•" ? "◦" : marker)
+              }
+            }
+            .frame(width: Zoom.px(20), alignment: .leading)
             Text(Self.inline(text))
           }
           .padding(.leading, CGFloat(indent) * 20)
@@ -68,12 +93,12 @@ struct MarkdownView: View {
           Text(Self.inline(text)).foregroundStyle(Theme.mutedForeground)
             .padding(.leading, Zoom.px(12))
             .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 2) }
-        case .code(let text):
-          Text(text).font(Theme.Text.mono).lineSpacing(Zoom.px(3))
-            .padding(.horizontal, Zoom.px(12)).padding(.vertical, Zoom.px(10))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.accent, in: RoundedRectangle(cornerRadius: Zoom.px(8)))
-            .overlay { RoundedRectangle(cornerRadius: Zoom.px(8)).strokeBorder(Theme.border.opacity(0.7)) }
+        case .code(let language, let text):
+          MarkdownCodeBlock(language: language, code: text)
+        case .table(let table):
+          MarkdownTableView(table: table)
+        case .rule:
+          Rectangle().fill(Theme.border).frame(height: 1)
         }
       }
     }
