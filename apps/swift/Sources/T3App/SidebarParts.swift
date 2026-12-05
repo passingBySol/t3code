@@ -63,8 +63,10 @@ struct PullRequestBadge: Equatable {
     return state == "merged" ? "arrow.triangle.merge" : "arrow.triangle.pull"
   }
 
+  var color: Color { Self.color(state) }
+
   /// `PULL_REQUEST_STATE_PRESENTATION` tones.
-  var color: Color {
+  static func color(_ state: String?) -> Color {
     switch state {
     case "open": Theme.adaptive(light: 0x059669, dark: 0x6EE7B7)
     case "merged": Theme.adaptive(light: 0x7C3AED, dark: 0xC4B5FD)

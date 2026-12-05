@@ -193,6 +193,7 @@ struct SidebarView: View {
   @State private var removingProject: ProjectSection?
   /// Clicking a row focuses the list, so ↑/↓ then move between threads like a native list.
   @FocusState private var focused: Bool
+  @State private var hoverCard = ThreadHoverCard()
 
   var body: some View {
     let colors = ProjectTint.decode(projectColors)
@@ -212,6 +213,7 @@ struct SidebarView: View {
                 .padding(.horizontal, Zoom.px(10)).frame(height: Zoom.px(32))
             }
           }
+          .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { hoverCard.rowWidth = $0 }
           .padding(.horizontal, Zoom.px(8))
           .padding(.bottom, Zoom.px(8))
         }
@@ -264,6 +266,7 @@ struct SidebarView: View {
     } message: {
       Text("The project leaves T3 Code. Its folder and files are not touched.")
     }
+    .onDisappear { hoverCard.tearDown() }
     .onReceive(NotificationCenter.default.publisher(for: .showArchived)) { _ in showingArchived = true }
     .onReceive(NotificationCenter.default.publisher(for: .showPullRequests)) { _ in showingPullRequests = true }
     .onReceive(NotificationCenter.default.publisher(for: .addProject)) { note in
@@ -425,6 +428,17 @@ struct SidebarView: View {
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(thread.id == state.selectionTag ? .isSelected : [])
+    .onContinuousHover { phase in
+      switch phase {
+      case .active(let location):
+        hoverCard.hover(thread.id, at: location) {
+          state.environment(thread.environment).map {
+            ThreadHoverCardInfo(thread, model: $0, environmentLabel: state.label($0))
+          }
+        }
+      case .ended: hoverCard.leave(thread.id)
+      }
+    }
     .id(thread.id)
     .overlay(alignment: .top) {
       if dropTarget == thread.id { Rectangle().fill(Theme.primary).frame(height: 2) }
