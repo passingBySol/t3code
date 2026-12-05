@@ -10,6 +10,7 @@ struct ProviderOption: Identifiable, Equatable {
     let id: String
     let name: String
     let options: [OptionDescriptor]
+    var isDefault = false
   }
 
   /// A model option from `capabilities.optionDescriptors` (select or boolean).
@@ -54,9 +55,19 @@ struct ProviderOption: Identifiable, Equatable {
   var commands: [(name: String, detail: String)] = []
   /// `codex`, `claudeAgent`, …; picks the provider mark.
   var driver = ""
+  /// `isProviderAvailable`: a provider still probing is selectable, one marked unavailable is not.
+  var available = true
+  var status = ""
+  /// Instances sharing a group continue each other's provider threads without a handoff.
+  var continuationGroup: String?
+  var requiresNewThreadForModelChange = false
+
+  /// providerModels.ts `getDefaultServerModel`.
+  var defaultModel: Model? { models.first(where: \.isDefault) ?? models.first }
 
   static func == (left: ProviderOption, right: ProviderOption) -> Bool {
     left.id == right.id && left.name == right.name && left.ready == right.ready && left.models == right.models
+      && left.available == right.available && left.status == right.status
       && left.skills.map(\.name) == right.skills.map(\.name) && left.commands.map(\.name) == right.commands.map(\.name)
   }
 
@@ -66,13 +77,19 @@ struct ProviderOption: Identifiable, Equatable {
       let models = (provider["models"]?.array ?? []).compactMap { model -> Model? in
         guard let slug = model["slug"]?.string else { return nil }
         let options = (model["capabilities"]?["optionDescriptors"]?.array ?? []).compactMap(OptionDescriptor.init)
-        return Model(id: slug, name: model["name"]?.string ?? slug, options: options)
+        return Model(
+          id: slug, name: model["name"]?.string ?? slug, options: options,
+          isDefault: model["isDefault"]?.bool == true && model["isCustom"]?.bool != true)
       }
       var option = ProviderOption(
         id: id, name: provider["displayName"]?.string ?? id,
         ready: provider["status"]?.string == "ready" && provider["installed"]?.bool != false,
         models: models)
       option.driver = provider["driver"]?.string ?? ""
+      option.available = provider["availability"]?.string != "unavailable"
+      option.status = provider["status"]?.string ?? ""
+      option.continuationGroup = provider["continuation"]?["groupKey"]?.string
+      option.requiresNewThreadForModelChange = provider["requiresNewThreadForModelChange"]?.bool == true
       option.skills = (provider["skills"]?.array ?? []).compactMap { skill in
         guard skill["enabled"]?.bool != false, let name = skill["name"]?.string else { return nil }
         return (name, skill["shortDescription"]?.string ?? skill["description"]?.string ?? "")
@@ -123,18 +140,42 @@ struct ComposerSettings: Equatable {
     return model.isEmpty ? "Choose model" : model
   }
 
-  /// The project's default model, else the first ready provider's first model.
-  /// The resolved default model, unless its provider is gone; then the first ready one.
+  /// The resolved default model while its provider is selectable, else the
+  /// first ready provider's default model (ChatView.logic.ts
+  /// `resolveComposerProviderSelection` + providerModels.ts `getDefaultServerModel`).
   static func defaults(_ defaults: NewThreadDefaults, providers: [ProviderOption]) -> ComposerSettings {
-    let fallback = providers.first(where: \.ready).flatMap { provider in
-      provider.models.first.map { JSON.object(["instanceId": .string(provider.id), "model": .string($0.id)]) }
-    }
-    let configured = defaults.modelSelection.flatMap { selection in
-      providers.contains { $0.id == selection["instanceId"]?.string } ? selection : nil
-    }
-    return ComposerSettings(
-      modelSelection: configured ?? fallback ?? .object([:]),
+    ComposerSettings(
+      modelSelection: defaultModel(defaults.modelSelection, providers: providers) ?? .object([:]),
       runtimeMode: defaults.runtimeMode, interactionMode: "default")
+  }
+
+  static func defaultModel(_ configured: JSON?, providers: [ProviderOption]) -> JSON? {
+    if let configured, let provider = providers.first(where: { $0.id == configured["instanceId"]?.string }),
+      provider.available
+    {
+      let model = configured["model"]?.string ?? ""
+      if provider.models.isEmpty || provider.models.contains(where: { $0.id == model }) { return configured }
+      return provider.defaultModel.map { ["instanceId": .string(provider.id), "model": .string($0.id)] }
+    }
+    let provider =
+      providers.first { $0.ready && $0.available && $0.defaultModel != nil }
+      ?? providers.first { $0.available && $0.status != "error" && $0.defaultModel != nil }
+    return provider.flatMap { provider in
+      provider.defaultModel.map { ["instanceId": .string(provider.id), "model": .string($0.id)] }
+    }
+  }
+
+  /// Picking `model` of `provider`. Options of the same instance that the new
+  /// model also offers carry over, as the web's draft store keeps them per instance.
+  func switching(to model: ProviderOption.Model, of provider: ProviderOption) -> JSON {
+    let selection: JSON = ["instanceId": .string(provider.id), "model": .string(model.id)]
+    guard provider.id == instanceId else { return selection }
+    let kept = (modelSelection["options"]?.array ?? []).filter { option in
+      guard let descriptor = model.options.first(where: { $0.id == option["id"]?.string }) else { return false }
+      guard let choices = descriptor.choices else { return option["value"]?.bool != nil }
+      return choices.contains { $0.id == option["value"]?.string }
+    }
+    return kept.isEmpty ? selection : selection.setting("options", .array(kept))
   }
 
   init(modelSelection: JSON, runtimeMode: String, interactionMode: String) {

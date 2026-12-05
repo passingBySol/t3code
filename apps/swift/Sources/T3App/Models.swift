@@ -54,7 +54,8 @@ struct TranscriptRow: Identifiable, Equatable {
         mimeType: attachment["mimeType"]?.string ?? "", isImage: attachment["type"]?.string == "image")
     }
     planId = item["planId"]?.string
-    runId = item["runId"]?.string
+    // A handoff is a standing divider on the web, so it stays out of its run's "Worked for" fold.
+    runId = item["type"]?.string == "handoff" ? nil : item["runId"]?.string
     completed = item["status"]?.string == "completed"
     startedAt = item["startedAt"]?.string ?? item["createdAt"]?.string
     endedAt = item["completedAt"]?.string ?? item["updatedAt"]?.string
@@ -95,6 +96,16 @@ struct TranscriptRow: Identifiable, Equatable {
       (kind, title, body) = (.subagent, item["prompt"]?.string ?? "Subagent", progress)
     case "proposed_plan":
       (kind, title, body) = (.plan, "Proposed plan", item["markdown"]?.string ?? "")
+    case "handoff":
+      // handoff.ts `resolveHandoffEndpoints`, by model slug where the item names one.
+      let from = (item["fromModelSelections"]?.array ?? []).compactMap { $0["model"]?.string ?? $0["instanceId"]?.string }
+      let sources = from.isEmpty ? (item["fromProviderInstanceIds"]?.array ?? []).compactMap(\.string) : from
+      let target = item["toModel"]?.string ?? item["toProviderInstanceId"]?.string ?? ""
+      let failed = item["status"]?.string == "failed"
+      (kind, title, body) = (
+        .notice, failed ? "Context handoff failed" : "Context handoff",
+        sources.isEmpty ? target : "\(sources.joined(separator: ", ")) → \(target)"
+      )
     case "todo_list":
       let steps = item["steps"]?.array?.map { step in
         let mark = step["status"]?.string == "completed" ? "☑" : step["status"]?.string == "running" ? "◐" : "☐"
@@ -203,7 +214,9 @@ final class AppModel {
   var sections: [ProjectSection] = []
   var selectedThreadId: String?
   private(set) var thread: ThreadModel?
-  var providers: [ProviderOption] = []
+  var providers: [ProviderOption] = [] {
+    didSet { if providers != oldValue { refreshDraftModel() } }
+  }
   /// Raw `server.getConfig` and `server.getSettings`, for the Settings window.
   var config: JSON = .null {
     didSet { keybindings = Keybinding.from(config) }
@@ -214,7 +227,10 @@ final class AppModel {
   }
   var rules = Keybindings.defaults
   var serverSettings: JSON = .null {
-    didSet { ThemeStore.shared.adoptDefault(settings: serverSettings, environment: key) }
+    didSet {
+      ThemeStore.shared.adoptDefault(settings: serverSettings, environment: key)
+      refreshDraftModel()
+    }
   }
   /// Set while composing the first message of a new thread in this project.
   var draftProjectId: String?
@@ -236,6 +252,10 @@ final class AppModel {
   /// For views that load signed assets (attachment previews).
   var viewConnection: RpcConnection? { connection }
   @ObservationIgnored private var shellTask: Task<Void, Never>?
+  @ObservationIgnored private var configTask: Task<Void, Never>?
+  /// The model a new draft got by default, replaced while the user keeps it as
+  /// providers and settings arrive after the draft opened.
+  @ObservationIgnored private var draftDefaultModel: JSON?
   @ObservationIgnored var capabilities: JSON = .null
   @ObservationIgnored private var reconnectAttempt = 0
   /// While the shell subscription runs; only then may a publish set `phase`.
@@ -276,6 +296,7 @@ final class AppModel {
 
   func disconnect() {
     shellTask?.cancel()
+    configTask?.cancel()
     streamAlive = false
     connection?.close()
     thread?.stop()
@@ -289,6 +310,8 @@ final class AppModel {
     connection.start()
     phase = .connecting
     streamAlive = false
+    configTask?.cancel()
+    configTask = followServerConfig(connection)
     shellTask = Task { [weak self] in
       if let config = try? await connection.call("server.getConfig", payload: [:]) {
         self?.capabilities = config["environment"]?["capabilities"] ?? .null
@@ -399,10 +422,20 @@ final class AppModel {
     draftProjectId = projectId
     let defaults = newThreadDefaults(projectId: projectId)
     draftSettings = ComposerSettings.defaults(defaults, providers: providers)
+    draftDefaultModel = draftSettings.modelSelection
     draftUsesWorktree = defaults.envMode == "worktree"
     draftBaseRef = nil
     draftBranches = []
     Task { await loadDraftBranches(projectId: projectId) }
+  }
+
+  private func refreshDraftModel() {
+    guard let projectId = draftProjectId, draftSettings.modelSelection == draftDefaultModel else { return }
+    let next =
+      ComposerSettings.defaultModel(newThreadDefaults(projectId: projectId).modelSelection, providers: providers)
+      ?? .object([:])
+    draftDefaultModel = next
+    if next != draftSettings.modelSelection { draftSettings.modelSelection = next }
   }
 
   /// Settings → General's new-thread defaults, with the project's overrides.
@@ -425,17 +458,23 @@ final class AppModel {
 
   /// packages/client-runtime/src/operations/commands.ts `startThreadTurn` with a
   /// `createThread` bootstrap: one `orchestration.launchThread` call.
-  func launchDraft(text: String, images: [ImageDraft] = [], generateTitle: Bool = true) async {
+  /// False when no thread started, so the composer gives the prompt back.
+  @discardableResult
+  func launchDraft(text: String, images: [ImageDraft] = [], generateTitle: Bool = true) async -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let projectId = draftProjectId, !trimmed.isEmpty || !images.isEmpty, let connection else { return }
+    guard let projectId = draftProjectId, !trimmed.isEmpty || !images.isEmpty, let connection else { return false }
+    guard !draftSettings.model.isEmpty else {
+      actionError = "No model to send with. Enable a provider in Settings › Providers, then pick a model."
+      return false
+    }
     let threadId = UUID().uuidString.lowercased()
     let messageId = UUID().uuidString.lowercased()
     let attachments: [JSON]
     do {
       attachments = try await uploadAttachments(images, connection: connection)
     } catch {
-      actionError = "Could not upload attachments: \(error)"
-      return
+      actionError = "Could not upload attachments: \(SendFailure.describe(error))"
+      return false
     }
     let input: JSON = [
       "commandId": .string(UUID().uuidString.lowercased()),
@@ -459,8 +498,10 @@ final class AppModel {
       actionError = nil
       draftProjectId = nil
       open(threadId: result["threadId"]?.string ?? threadId)
+      return true
     } catch {
-      actionError = "\(error)"
+      actionError = "Could not start the thread: \(SendFailure.describe(error))"
+      return false
     }
   }
 
@@ -473,27 +514,34 @@ final class AppModel {
     if let settings = try? await connection.call("server.getSettings", payload: [:]) { serverSettings = settings }
   }
 
-  /// While Settings is open, `subscribeServerConfig` pushes provider checks,
-  /// update progress, and settings other clients write.
-  func followServerConfig() async {
-    await reloadConfig()
-    guard let connection else { return }
-    do {
-      for try await events in connection.stream("subscribeServerConfig", payload: [:]) {
-        for event in events {
-          switch event["type"]?.string {
-          case "snapshot":
-            if let config = event["config"] {
-              self.config = config
-              providers = ProviderOption.catalog(config)
-            }
-          case "providerStatuses": if let list = event["payload"]?["providers"] { applyProviders(list) }
-          case "settingsUpdated": if let settings = event["payload"]?["settings"] { serverSettings = settings }
-          default: break
-          }
+  /// For the connection's lifetime, as the web's session does,
+  /// `subscribeServerConfig` pushes provider checks, update progress,
+  /// keybindings and settings other clients write. Providers still probing at
+  /// launch turn ready through this stream.
+  private func followServerConfig(_ connection: RpcConnection) -> Task<Void, Never> {
+    Task { [weak self] in
+      do {
+        for try await events in connection.stream("subscribeServerConfig", payload: [:]) {
+          guard let self else { return }
+          for event in events { self.apply(configEvent: event) }
         }
+      } catch {}
+    }
+  }
+
+  private func apply(configEvent event: JSON) {
+    switch event["type"]?.string {
+    case "snapshot":
+      if let config = event["config"] {
+        self.config = config
+        providers = ProviderOption.catalog(config)
       }
-    } catch {}
+    case "providerStatuses": if let list = event["payload"]?["providers"] { applyProviders(list) }
+    case "settingsUpdated": if let settings = event["payload"]?["settings"] { serverSettings = settings }
+    case "keybindingsUpdated":
+      if let list = event["payload"]?["keybindings"] { config = config.setting("keybindings", list) }
+    default: break
+    }
   }
 
   private func applyProviders(_ list: JSON) {
@@ -768,6 +816,8 @@ final class ThreadModel {
   var error: String?
   var deleted = false
   var settings: ComposerSettings?
+  /// The last started run's model, which a provider switch hands context away from.
+  var handoffFrom: JSON?
   var pendingRequests: [PendingRequest] = []
   var hasMoreHistory = false
   var queue = QueueState.empty
@@ -848,6 +898,11 @@ final class ThreadModel {
     if nextTitle != title { title = nextTitle }
     let nextSettings = ComposerSettings(thread: projection["thread"])
     if nextSettings != settings { settings = nextSettings }
+    let lastRun = (projection["runs"]?.array ?? []).last {
+      $0["startedAt"].map { !$0.isNull } == true && $0["status"]?.string != "rolled_back"
+    }
+    let nextHandoffFrom = visible.isEmpty ? nil : lastRun?["modelSelection"]
+    if nextHandoffFrom != handoffFrom { handoffFrom = nextHandoffFrom }
     let worktree = !(projection["thread"]?["worktreePath"] ?? .null).isNull
     let nextProject = projection["thread"]?["projectId"]?.string
     if nextProject != projectId { projectId = nextProject }
@@ -920,8 +975,8 @@ final class ThreadModel {
         Debug.trace("queue \(label): \(self.queue.queued.map(\.text)) held=\(self.queue.isHeld) reorder=\(self.queue.canReorder)")
       }
       let settle = { try? await Task.sleep(for: .milliseconds(800)) }
-      await enqueue("first queued")
-      await enqueue("second queued")
+      await send("first queued", delivery: .queue)
+      await send("second queued", delivery: .queue)
       await settle(); show("after enqueue")
       if let first = queue.queued.first { await editQueued(first.runId, text: "first edited") }
       await settle(); show("after edit")
@@ -1011,13 +1066,6 @@ final class ThreadModel {
     }
   }
 
-  /// Adds a message behind the active turn instead of steering it.
-  func enqueue(_ text: String) async {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    await dispatch(ThreadCommands.enqueue(threadId: threadId, text: trimmed))
-  }
-
   func cancelQueued(_ runId: String) async { await dispatch(ThreadCommands.cancelQueued(threadId: threadId, runId: runId)) }
 
   func editQueued(_ runId: String, text: String) async {
@@ -1035,25 +1083,28 @@ final class ThreadModel {
 
   func resumeQueue() async { await dispatch(ThreadCommands.resumeQueue(threadId: threadId)) }
 
-  func send(_ text: String, images: [ImageDraft] = []) async {
+  /// False when nothing was sent, so the composer gives the prompt back.
+  @discardableResult
+  func send(_ text: String, images: [ImageDraft] = [], delivery: ThreadCommands.Delivery = .auto) async -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty || !images.isEmpty else { return }
+    guard !trimmed.isEmpty || !images.isEmpty else { return true }
     if images.isEmpty, trimmed.hasPrefix("!"), trimmed.count > 1 {
       await runShell(String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces))
-      return
+      return true
     }
     let messageId = UUID().uuidString.lowercased()
     let attachments: [JSON]
     do {
       attachments = try await uploadAttachments(images, connection: connection)
     } catch {
-      self.error = "Could not upload attachments: \(error)"
-      return
+      self.error = "Could not upload attachments: \(SendFailure.describe(error))"
+      return false
     }
-    await dispatch(
+    return await dispatch(
       ThreadCommands.send(
         threadId: threadId, messageId: messageId, text: trimmed, attachments: attachments,
-        serverResolved: capabilities["serverResolvedCommandContext"]?.bool == true, steerRunId: activeRunId))
+        serverResolved: capabilities["serverResolvedCommandContext"]?.bool == true, activeRunId: activeRunId,
+        delivery: running ? delivery : .auto))
   }
 
   func interrupt() async {
@@ -1269,13 +1320,16 @@ final class ThreadModel {
     Debug.trace("dispatched \(command["type"]?.string ?? ""): \(result.serialized())")
   }
 
-  private func dispatch(_ command: [String: JSON]) async {
+  @discardableResult
+  private func dispatch(_ command: [String: JSON]) async -> Bool {
     do {
       try await call(command)
       error = nil
+      return true
     } catch {
-      self.error = "\(error)"
+      self.error = SendFailure.describe(error)
       Debug.trace("dispatch failed: \(error)")
+      return false
     }
   }
 }
@@ -1369,6 +1423,13 @@ enum ClientSettings {
   static var notifications: Bool {
     get { UserDefaults.standard.object(forKey: "notifications") as? Bool ?? true }
     set { UserDefaults.standard.set(newValue, forKey: "notifications") }
+  }
+
+  /// `followUpBehavior`: what sending does while a turn runs. The alternate
+  /// shortcut (⌘↩) or a ⌘-click does the other.
+  static var followUpBehavior: ThreadCommands.Delivery {
+    get { UserDefaults.standard.string(forKey: "followUpBehavior") == "steer" ? .steer : .queue }
+    set { UserDefaults.standard.set(newValue.rawValue, forKey: "followUpBehavior") }
   }
 }
 

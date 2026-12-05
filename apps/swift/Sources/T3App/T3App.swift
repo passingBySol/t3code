@@ -221,6 +221,7 @@ struct RootView: View {
           }
       }
       .environment(\.rpcConnection, model.viewConnection)
+      .environment(\.environmentConnected, model.phase == .live)
       .shortcutHandlers(handlers(model))
       .onChange(of: state.selectionTag) { state.recordVisit() }
       .modifier(ScriptedPullRequest(model: model))

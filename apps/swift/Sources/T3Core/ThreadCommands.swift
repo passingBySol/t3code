@@ -13,29 +13,30 @@ public enum ThreadCommands {
 
   static func id() -> JSON { .string(UUID().uuidString.lowercased()) }
 
-  /// commands.ts `startThreadTurn` (no bootstrap). `steerRunId` is for servers
+  /// composerDispatch.ts `ComposerDispatchMode`: `auto` when idle, else the
+  /// follow-up behavior or its opposite.
+  public enum Delivery: String, Sendable {
+    case auto, steer, queue
+  }
+
+  /// commands.ts `startThreadTurn` (no bootstrap). `activeRunId` is for servers
   /// without server-resolved delivery.
   public static func send(
     threadId: String, messageId: String, text: String, attachments: [JSON], serverResolved: Bool,
-    steerRunId: String?
+    activeRunId: String?, delivery: Delivery = .auto
   ) -> [String: JSON] {
     var fields: [String: JSON] = [
       "createdBy": "user", "creationSource": "web", "messageId": .string(messageId), "text": .string(text),
       "attachments": .array(attachments), "dispatchMode": ["type": "start_immediately"],
     ]
-    if serverResolved {
-      fields["deliveryIntent"] = "auto"
-    } else if let steerRunId {
-      fields["dispatchMode"] = ["type": "steer_active", "targetRunId": .string(steerRunId)]
+    if delivery == .queue, serverResolved || activeRunId != nil {
+      fields["dispatchMode"] = ["type": "queue_after_active"]
+    } else if serverResolved {
+      fields["deliveryIntent"] = .string(delivery.rawValue)
+    } else if let activeRunId {
+      fields["dispatchMode"] = ["type": "steer_active", "targetRunId": .string(activeRunId)]
     }
     return command("message.dispatch", threadId, fields)
-  }
-
-  public static func enqueue(threadId: String, text: String) -> [String: JSON] {
-    command("message.dispatch", threadId, [
-      "createdBy": "user", "creationSource": "web", "messageId": id(), "text": .string(text), "attachments": [],
-      "dispatchMode": ["type": "queue_after_active"],
-    ])
   }
 
   public static func implementPlan(threadId: String, planThreadId: String, planId: String, text: String)
@@ -177,9 +178,17 @@ public enum ThreadCommands {
     let t = "thread-1"
     let selection: JSON = ["instanceId": "codex", "model": "gpt-5", "options": [["id": "reasoningEffort", "value": "high"]]]
     return [
-      send(threadId: t, messageId: "m1", text: "hi", attachments: [], serverResolved: true, steerRunId: nil),
-      send(threadId: t, messageId: "m1", text: "hi", attachments: [], serverResolved: false, steerRunId: "run-1"),
-      enqueue(threadId: t, text: "later"),
+      send(threadId: t, messageId: "m1", text: "hi", attachments: [], serverResolved: true, activeRunId: nil),
+      send(threadId: t, messageId: "m1", text: "hi", attachments: [], serverResolved: false, activeRunId: "run-1"),
+      send(
+        threadId: t, messageId: "m1", text: "now", attachments: [], serverResolved: true, activeRunId: "run-1",
+        delivery: .steer),
+      send(
+        threadId: t, messageId: "m1", text: "later", attachments: [], serverResolved: true, activeRunId: "run-1",
+        delivery: .queue),
+      send(
+        threadId: t, messageId: "m1", text: "later", attachments: [], serverResolved: false, activeRunId: "run-1",
+        delivery: .queue),
       implementPlan(threadId: t, planThreadId: t, planId: "plan-1", text: "PLEASE IMPLEMENT THIS PLAN:\nx"),
       create(threadId: t, projectId: "p1", title: "T", modelSelection: selection, runtimeMode: "full-access", worktreePath: nil),
       fork(sourceThreadId: t, targetThreadId: "t2", runId: "run-1"),

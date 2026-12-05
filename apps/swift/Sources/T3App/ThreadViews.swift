@@ -181,9 +181,9 @@ struct ThreadView: View {
           if shell == nil, Debug.environment["T3_TERMINAL_INPUT"] != nil { shell = terminal() }
         }
         ComposerView(
-          settings: model.settings, providers: providers, running: model.running, assist: assist,
-          onSend: { text, images in Task { await model.send(text, images: images) } },
-          onQueue: { text in Task { await model.enqueue(text) } },
+          settings: model.settings, providers: providers, running: model.running, handoffFrom: model.handoffFrom,
+          assist: assist,
+          onSend: { text, images, delivery in await model.send(text, images: images, delivery: delivery) },
           onStop: { Task { await model.interrupt() } },
           onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
           onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
@@ -605,16 +605,14 @@ struct DraftView: View {
       ComposerView(
         settings: model.draftSettings, providers: model.providers, running: false,
         assist: model.composerAssist(projectId: projectId, cwd: nil),
-        onSend: { text, images in Task { await model.launchDraft(text: text, images: images) } },
+        onSend: { text, images, _ in await model.launchDraft(text: text, images: images) },
         onSendBackground: { text, images in
           let (settings, worktree) = (model.draftSettings, model.draftUsesWorktree)
-          Task {
-            await model.launchDraft(text: text, images: images)
-            guard model.actionError == nil else { return }
-            model.startDraft(projectId: projectId)
-            model.draftSettings = settings
-            model.draftUsesWorktree = worktree
-          }
+          guard await model.launchDraft(text: text, images: images) else { return false }
+          model.startDraft(projectId: projectId)
+          model.draftSettings = settings
+          model.draftUsesWorktree = worktree
+          return true
         },
         onStop: {},
         onModelSelection: { model.draftSettings.modelSelection = $0 },

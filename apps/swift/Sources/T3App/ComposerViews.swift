@@ -15,11 +15,13 @@ struct ComposerView: View {
   let settings: ComposerSettings?
   let providers: [ProviderOption]
   let running: Bool
+  /// The last run's model selection, for the pending context handoff divider.
+  var handoffFrom: JSON? = nil
   var assist = ComposerAssist()
-  let onSend: (String, [ImageDraft]) -> Void
-  var onQueue: ((String) -> Void)? = nil
+  /// Answers false when nothing was sent; the composer then gets the prompt back.
+  let onSend: (String, [ImageDraft], ThreadCommands.Delivery) async -> Bool
   /// A draft's `composer.sendBackground`: start the thread, stay on a new draft.
-  var onSendBackground: ((String, [ImageDraft]) -> Void)? = nil
+  var onSendBackground: ((String, [ImageDraft]) async -> Bool)? = nil
   let onStop: () -> Void
   let onModelSelection: (JSON) -> Void
   let onRuntimeMode: (String) -> Void
@@ -39,6 +41,7 @@ struct ComposerView: View {
   @State private var stash = PromptStash()
   @State private var showingStash = false
   @Environment(\.rpcConnection) private var connection
+  @Environment(\.environmentConnected) private var connected
 
   static let placeholder = "Ask anything, @tag files/folders, $use skills, or / for commands"
 
@@ -49,7 +52,21 @@ struct ComposerView: View {
   private var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   private var canSend: Bool { hasText || !images.isEmpty }
 
+  private var handoff: PendingHandoff? {
+    settings.flatMap { PendingHandoff(from: handoffFrom, to: $0.modelSelection, providers: providers) }
+  }
+
+  /// The text field keeps the `onSubmit` action from when it took focus, so
+  /// Enter would see a stale `running`, `connected` and `onSend`. It goes
+  /// through the latest composer value instead.
+  @MainActor private final class Latest {
+    var composer: ComposerView?
+  }
+
+  @State private var latest = Latest()
+
   var body: some View {
+    let _ = latest.composer = self
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: Zoom.px(12)) {
         if !images.isEmpty || rejected != nil { attachmentStrip }
@@ -127,6 +144,9 @@ struct ComposerView: View {
           }
       }
     }
+    .safeAreaInset(edge: .top, spacing: Zoom.px(8)) {
+      if let handoff { HandoffDivider(handoff: handoff, providers: providers) }
+    }
     .frame(maxWidth: Theme.chatContentMaxWidth)
     .padding(.horizontal, Zoom.px(16))
     .padding(.top, Zoom.px(4))
@@ -150,6 +170,8 @@ struct ComposerView: View {
     .onDisappear {
       if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
       pasteMonitor = nil
+      // The stored composer holds this box through its own `@State`.
+      latest.composer = nil
     }
     .task { corpus = await assist.recentPrompts() }
     .onAppear(perform: takeInbox)
@@ -193,7 +215,7 @@ struct ComposerView: View {
       .lineSpacing(Zoom.px(5))
       .lineLimit(3...10)
       .focused($focused)
-      .onSubmit(send)
+      .onSubmit { [latest] in latest.composer?.send() }
       .onKeyPress(.tab) {
         if let suggestion = suggestions[safe: selected] {
           accept(suggestion)
@@ -259,8 +281,18 @@ struct ComposerView: View {
     .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
   }
 
+  /// composerDispatch.ts `resolveComposerDispatchMode`: idle sends start a
+  /// turn; while running the follow-up behavior applies, or its opposite.
+  private func delivery(alternate: Bool) -> ThreadCommands.Delivery {
+    guard running else { return .auto }
+    let preferred = ClientSettings.followUpBehavior
+    guard alternate else { return preferred }
+    return preferred == .queue ? .steer : .queue
+  }
+
   /// ComposerPrimaryActions.tsx: stop while running with nothing typed, else
-  /// send (or steer while running).
+  /// send, queue or steer. Disabled while the environment is disconnected,
+  /// so the prompt stays here until it reconnects.
   @ViewBuilder private var primaryAction: some View {
     if running, !canSend {
       Button(action: onStop) {
@@ -270,20 +302,30 @@ struct ComposerView: View {
       .help("Interrupt")
       .accessibilityLabel("Stop")
     } else {
-      Button(action: send) {
-        Image(systemName: running ? "arrow.turn.up.right" : "arrow.up").font(.scaled(13, weight: .bold))
+      let mode = delivery(alternate: false)
+      let label = !connected ? "Environment disconnected"
+        : mode == .queue ? "Queue message" : mode == .steer ? "Steer message" : "Submit message"
+      let icon = !connected ? "wifi.slash"
+        : mode == .queue ? "text.badge.plus" : mode == .steer ? "arrow.turn.up.right" : "arrow.up"
+      Button {
+        // ComposerPrimaryActions.tsx: a ⌘-click does the alternate action.
+        let event = NSApp.currentEvent
+        send(alternate: running && event?.type == .leftMouseUp && event?.modifierFlags.contains(.command) == true)
+      } label: {
+        Image(systemName: icon).font(.scaled(13, weight: .bold))
       }
       .buttonStyle(ComposerCircleStyle(fill: Theme.primary))
       .keyboardShortcut(.return, modifiers: .command)
-      .disabled(!canSend)
-      .accessibilityLabel(running ? "Steer" : "Send")
-      .help(
-        running
-          ? (onQueue == nil
-            ? "Steer"
-            : "Steer (\(Shortcuts.shared.label("composer.sendAlternate", when: ["composerFocus", "turnRunning"]) ?? "") queues instead)")
-          : "Send (⌘↩)")
+      .disabled(!canSend || !connected)
+      .accessibilityLabel(label)
+      .help(running && connected ? runningHelp(mode) : label)
     }
+  }
+
+  private func runningHelp(_ mode: ThreadCommands.Delivery) -> String {
+    let alternate = mode == .queue ? "steer" : "queue"
+    let shortcut = Shortcuts.shared.label("composer.sendAlternate", when: ["composerFocus", "turnRunning"])
+    return "Click to \(mode.rawValue), ⌘-click\(shortcut.map { " or \($0)" } ?? "") to \(alternate)"
   }
 
   /// ChatComposer.tsx `stashCurrentPrompt`: saves and clears the typed prompt;
@@ -392,13 +434,25 @@ struct ComposerView: View {
     focused = true
   }
 
-  private func send() {
-    guard canSend else { return }
+  /// Clears the composer at once, and puts the prompt back if the send fails
+  /// (ChatView.tsx restores the draft the same way).
+  private func send(alternate: Bool = false) {
+    guard canSend, connected else { return }
+    let mode = delivery(alternate: alternate)
+    submit { text, attached in await onSend(text, attached, mode) }
+  }
+
+  private func submit(_ action: @escaping (String, [ImageDraft]) async -> Bool) {
     let (text, attached) = (draft, images)
     draft = ""
     images = []
     rejected = nil
-    onSend(text, attached)
+    Task {
+      guard !(await action(text, attached)) else { return }
+      let current = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+      draft = current.isEmpty ? text : text + "\n\n" + draft
+      images = attached + images
+    }
   }
 
   /// ChatView.tsx and composer-logic.ts commands. The pickers open by clicking
@@ -417,26 +471,21 @@ struct ComposerView: View {
       "modelPicker.toggle": { click("composer.model") },
       "composer.effort": { click("composer.effort") },
       "composer.mode": { click("composer.mode") },
-      // The send setting is steer while running, so the alternate queues.
+      // The opposite of the follow-up behavior: steer when Enter queues.
       "composer.sendAlternate": {
-        guard running, hasText, let onQueue else { return false }
-        let text = draft
-        draft = ""
-        onQueue(text)
+        guard running, canSend, connected else { return false }
+        send(alternate: true)
         return true
       },
       "composer.sendAndNewThread": {
-        guard canSend else { return false }
+        guard canSend, connected else { return false }
         send()
         Shortcuts.shared.run("chat.newLocal")
         return true
       },
       "composer.sendBackground": {
-        guard canSend, let onSendBackground else { return false }
-        let (text, attached) = (draft, images)
-        draft = ""
-        images = []
-        onSendBackground(text, attached)
+        guard canSend, connected, let onSendBackground else { return false }
+        submit(onSendBackground)
         return true
       },
     ]
@@ -475,7 +524,7 @@ private struct ComposerControls: View, @MainActor Equatable {
           Menu(provider.ready ? provider.name : "\(provider.name) (unavailable)") {
             ForEach(provider.models) { model in
               Button {
-                onModelSelection(["instanceId": .string(provider.id), "model": .string(model.id)])
+                onModelSelection(settings.switching(to: model, of: provider))
               } label: {
                 if provider.id == settings.instanceId, model.id == settings.model {
                   Label(model.name, systemImage: "checkmark")

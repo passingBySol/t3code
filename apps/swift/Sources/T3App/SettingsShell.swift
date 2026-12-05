@@ -255,7 +255,6 @@ struct SettingsDetail: View {
       }
       .sharedBackgroundHidden()
     }
-    .task(id: model.key) { await model.followServerConfig() }
   }
 
   /// Older servers drop an unknown `providerInstances` override key, so the
