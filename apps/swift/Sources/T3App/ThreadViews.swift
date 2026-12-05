@@ -992,21 +992,137 @@ struct CommandRowView: View {
 struct SubagentRowView: View {
   let row: TranscriptRow
   let open: (String) -> Void
+  @State private var expanded = false
 
   var body: some View {
-    HStack(alignment: .top, spacing: Zoom.px(8)) {
+    if row.members.count > 1 { group } else { agentRow(row) }
+  }
+
+  private func agentRow(_ row: TranscriptRow) -> some View {
+    let status = row.agent?.status ?? ""
+    return HStack(alignment: .top, spacing: Zoom.px(8)) {
       Image(systemName: "arrow.triangle.branch").foregroundStyle(.purple)
       VStack(alignment: .leading, spacing: 2) {
-        Text(row.title).font(.ui(.callout)).lineLimit(3)
-        if !row.body.isEmpty { Text(row.body).font(.ui(.caption)).foregroundStyle(.secondary).lineLimit(4) }
+        HStack(alignment: .firstTextBaseline, spacing: Zoom.px(8)) {
+          Text(row.title).font(.ui(.callout)).lineLimit(3)
+          if !row.body.isEmpty, status != "completed" {
+            Text(Self.label(status)).font(.scaled(11)).foregroundStyle(status == "failed" ? Theme.error : Theme.mutedForeground)
+          }
+        }
+        Text(row.body.isEmpty ? Self.label(status) : row.body).font(.ui(.caption))
+          .foregroundStyle(status == "failed" ? Theme.error : Theme.mutedForeground).lineLimit(4)
       }
       Spacer()
+      SubagentElapsed(status: status, startedAt: row.agent?.startedAt, completedAt: row.agent?.completedAt)
       if let child = row.childThreadId {
         Button("Open") { open(child) }.buttonStyle(.borderless)
       }
     }
     .padding(Zoom.px(8))
     .background(.purple.opacity(0.06), in: RoundedRectangle(cornerRadius: Zoom.px(6)))
+  }
+
+  /// MessagesTimeline.tsx `V2SubagentGroup`: "2 subagents", their statuses
+  /// and the group's elapsed time, opening to each agent's row.
+  private var group: some View {
+    let agents = row.members.compactMap(\.agent)
+    let active = agents.contains { TranscriptRow.Agent.live($0.status) }
+    let failed = agents.contains { $0.status == "failed" }
+    let label = "\(row.members.count) subagents"
+    let summary = Self.summary(agents.map(\.status))
+    // `subagentGroupTiming`: earliest start to latest end, ending only once every agent has.
+    let start = agents.compactMap(\.startedAt).min()
+    let end = agents.allSatisfy { $0.completedAt != nil } ? agents.compactMap(\.completedAt).max() : nil
+    return VStack(alignment: .leading, spacing: Zoom.px(4)) {
+      Button { expanded.toggle() } label: {
+        HStack(spacing: Zoom.px(12)) {
+          Image(systemName: "arrow.triangle.branch").foregroundStyle(.purple)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.scaled(12, weight: .semibold))
+            Text(summary).font(.scaled(11)).lineLimit(1)
+              .foregroundStyle(active ? Theme.info : failed ? Theme.error : Theme.mutedForeground)
+          }
+          Spacer(minLength: 0)
+          SubagentElapsed(status: active ? "running" : "completed", startedAt: start, completedAt: active ? nil : end)
+          Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.scaled(11)).foregroundStyle(Theme.mutedForeground)
+        }
+        .padding(.vertical, Zoom.px(8))
+        .foregroundStyle(Theme.foreground)
+        .opacity(expanded || active ? 1 : 0.55)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(label)
+      .accessibilityValue(summary)
+      if expanded {
+        VStack(alignment: .leading, spacing: Zoom.px(4)) {
+          ForEach(row.members) { agentRow($0) }
+        }
+      }
+    }
+  }
+
+  /// V2LifecycleRow.tsx `STATUS_VISUALS` labels.
+  static func label(_ status: String) -> String {
+    switch status {
+    case "pending": "Queued"
+    case "running": "Running"
+    case "waiting": "Waiting"
+    case "idle": "Idle · resumable"
+    case "completed": "Completed"
+    case "failed": "Failed"
+    case "cancelled", "interrupted": "Stopped"
+    default: status.capitalized
+    }
+  }
+
+  /// subagentDisplay.ts `summarizeSubagentStatuses`: "2 working · 1 done".
+  static func summary(_ statuses: [String]) -> String {
+    var counts = (working: 0, done: 0, failed: 0, stopped: 0, idle: 0)
+    for status in statuses {
+      switch status {
+      case "pending", "running", "waiting": counts.working += 1
+      case "completed": counts.done += 1
+      case "failed": counts.failed += 1
+      case "idle": counts.idle += 1
+      default: counts.stopped += 1
+      }
+    }
+    return [
+      (counts.working, "working"), (counts.done, "done"), (counts.failed, "failed"), (counts.stopped, "stopped"),
+      (counts.idle, "idle"),
+    ]
+    .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
+  }
+}
+
+/// AgentElapsed.tsx: a live agent's time so far, ticking once a second; a
+/// settled one's total; nothing before it starts.
+struct SubagentElapsed: View {
+  let status: String
+  let startedAt: Double?
+  let completedAt: Double?
+
+  var body: some View {
+    Group {
+      if let startedAt, TranscriptRow.Agent.live(status) {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+          Text(Self.format(context.date.timeIntervalSince1970 * 1000 - startedAt))
+        }
+      } else if let startedAt, let completedAt {
+        Text(Self.format(completedAt - startedAt))
+      }
+    }
+    .font(.scaled(12)).monospacedDigit().foregroundStyle(Theme.mutedForeground)
+  }
+
+  /// AgentElapsed.tsx `formatElapsedSeconds`.
+  static func format(_ ms: Double) -> String {
+    let seconds = max(0, Int(ms / 1000))
+    let (minutes, hours) = (seconds / 60, seconds / 3600)
+    if minutes == 0 { return "\(seconds)s" }
+    if hours == 0 { return "\(minutes)m \(String(format: "%02d", seconds % 60))s" }
+    return "\(hours)h \(String(format: "%02d", minutes % 60))m"
   }
 }
 

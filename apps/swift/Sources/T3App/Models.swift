@@ -8,7 +8,7 @@ import T3Net
 /// diffs cheap value types instead of the whole JSON item.
 struct TranscriptRow: Identifiable, Equatable {
   enum Kind: Equatable { case user, assistant, reasoning, tool, notice, error, subagent, plan, todo, divider }
-  let id: String
+  var id: String
   let kind: Kind
   let title: String
   let body: String
@@ -28,7 +28,7 @@ struct TranscriptRow: Identifiable, Equatable {
   let runId: String?
   let completed: Bool
   /// ISO timestamps, for the "Worked for" duration of a folded turn.
-  let startedAt: String?
+  var startedAt: String?
   let endedAt: String?
   /// User rows: `turn_start`, `queued_turn`, `steer`, `promoted_queued_to_steer`.
   let inputIntent: String?
@@ -40,14 +40,19 @@ struct TranscriptRow: Identifiable, Equatable {
   let linkedThreadId: String?
   /// Handoff rows: the model selections on each side.
   let handoff: (from: [JSON], to: JSON)?
+  /// Subagent rows: the agent's state, live from `projection.subagents` once grouped.
+  var agent: Agent?
+  /// A subagent group's agents, this row first (`grouped(_:agents:activeRunId:)`).
+  var members: [TranscriptRow] = []
   /// Changes whenever the source item does. SwiftUI diffs rows on every
   /// publish; comparing a streaming message's full text each time would cost
   /// O(length) per row per frame.
-  let revision: Int
+  var revision: Int
 
   static func == (left: TranscriptRow, right: TranscriptRow) -> Bool {
     left.id == right.id && left.revision == right.revision && left.kind == right.kind
-      && left.title == right.title && left.streaming == right.streaming
+      && left.title == right.title && left.streaming == right.streaming && left.agent == right.agent
+      && left.members == right.members
   }
 
   init(item: JSON) {
@@ -77,6 +82,7 @@ struct TranscriptRow: Identifiable, Equatable {
     danger = lifecycle?.danger ?? false
     linkedThreadId = lifecycle?.threadId
     handoff = item["type"]?.string == "handoff" ? TranscriptRow.handoffEndpoints(item) : nil
+    agent = item["type"]?.string == "subagent" ? Agent(item) : nil
     var hasher = Hasher()
     hasher.combine(item["updatedAt"]?.string)
     hasher.combine(item["status"]?.string)
@@ -1042,12 +1048,14 @@ final class ThreadModel {
     guard let projection = state.projection else { return }
     let visible = projection["visibleTurnItems"]?.array ?? []
     // The web shows only the interrupt's result (MessagesTimeline.logic.ts).
-    let next = visible.compactMap { row in
-      row["item"].flatMap { $0["type"]?.string == "run_interrupt_request" ? nil : TranscriptRow(item: $0) }
-    }
     let nextActive = (projection["runs"]?.array ?? []).last {
       ["preparing", "starting", "running", "waiting"].contains($0["status"]?.string ?? "")
     }?.id
+    let nextSubagents = SubagentSummary.from(projection)
+    let next = TranscriptRow.grouped(
+      visible.compactMap { row in
+        row["item"].flatMap { $0["type"]?.string == "run_interrupt_request" ? nil : TranscriptRow(item: $0) }
+      }, agents: nextSubagents, activeRunId: nextActive)
     if next != rows || nextActive != activeRunId {
       let nextTimeline = TimelineItem.build(next, activeRunId: nextActive)
       if nextTimeline != timeline { timeline = nextTimeline }
@@ -1081,7 +1089,6 @@ final class ThreadModel {
     if links != pullRequestLinks { pullRequestLinks = links }
     let nextBranch = projection["thread"]?["branch"]?.string
     if nextBranch != branch { branch = nextBranch }
-    let nextSubagents = SubagentSummary.from(projection)
     if nextSubagents != subagents { subagents = nextSubagents }
     let nextParent = projection["thread"]?["lineage"]?["parentThreadId"]?.string
     if nextParent != parentThreadId { parentThreadId = nextParent }

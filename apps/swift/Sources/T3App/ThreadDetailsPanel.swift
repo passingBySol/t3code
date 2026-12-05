@@ -14,6 +14,8 @@ struct ThreadContext {
   var connectionIssue: String?
   /// Another thread's title from the sidebar, for lineage labels.
   var threadTitle: (String) -> String? = { _ in nil }
+  /// Another thread's shell from the server snapshot, for a subagent's live status.
+  var threadShell: (String) -> JSON? = { _ in nil }
 }
 
 /// The web's thread details card (ThreadDetailsPanel.tsx): workspace, version
@@ -121,17 +123,21 @@ struct ThreadDetailsPanel: View {
   }
 
   private var lineage: some View {
-    let previous = thread.subagents.filter(\.finished)
+    let agents = thread.subagents.map { agent in
+      (agent: agent, status: agent.lineageStatus(child: agent.childThreadId.flatMap(context.threadShell)))
+    }
+    let previous = agents.filter { SubagentSummary.finished($0.status) }
     let failed = previous.filter { $0.status == "failed" }.count
-    let running = thread.subagents.filter { !$0.finished }
+    let active = agents.filter { !SubagentSummary.finished($0.status) }
+    let running = active.filter { $0.status == "running" }.count
     return section(separated: true) {
-      Text(running.isEmpty ? "Lineage" : "Lineage · \(running.count) running")
+      Text(running == 0 ? "Lineage" : "Lineage · \(running) running")
         .font(.scaled(11, weight: .medium)).foregroundStyle(Theme.mutedForeground)
         .frame(minHeight: Zoom.px(32), alignment: .leading).padding(.horizontal, Zoom.px(6))
       if let parent = thread.parentThreadId {
         DetailsRow(icon: "arrow.turn.left.up", title: context.threadTitle(parent) ?? "Parent thread") { openThread(parent) }
       }
-      ForEach(running) { agent in agentRow(agent) }
+      ForEach(active, id: \.agent.id) { agentRow($0.agent, status: $0.status) }
       if !previous.isEmpty {
         Button { showingPrevious.toggle() } label: {
           HStack(spacing: Zoom.px(8)) {
@@ -144,14 +150,15 @@ struct ThreadDetailsPanel: View {
           .padding(.horizontal, Zoom.px(6)).frame(height: Zoom.px(28)).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        if showingPrevious { ForEach(previous) { agent in agentRow(agent) } }
+        if showingPrevious { ForEach(previous, id: \.agent.id) { agentRow($0.agent, status: $0.status) } }
       }
     }
   }
 
-  private func agentRow(_ agent: SubagentSummary) -> some View {
+  private func agentRow(_ agent: SubagentSummary, status: String) -> some View {
     DetailsRow(
-      icon: agent.status == "failed" ? "exclamationmark.circle" : agent.finished ? "checkmark.circle" : "circle.dotted",
+      icon: status == "failed"
+        ? "exclamationmark.circle" : SubagentSummary.finished(status) ? "checkmark.circle" : "circle.dotted",
       title: agent.title
     ) {
       if let child = agent.childThreadId { openThread(child) }

@@ -102,14 +102,15 @@ struct TimelineItem: Identifiable, Equatable {
   }
 }
 
-/// A subagent the thread started (`projection.subagents`), for the lineage section.
+/// A subagent the thread started (`projection.subagents`), for the lineage
+/// section and the live status of its transcript row.
 struct SubagentSummary: Identifiable, Equatable {
   let id: String
   let title: String
   let status: String
   let childThreadId: String?
-
-  var finished: Bool { ["completed", "failed", "cancelled", "interrupted", "idle"].contains(status) }
+  var startedAt: Double?
+  var completedAt: Double?
 
   static func from(_ projection: JSON) -> [SubagentSummary] {
     (projection["subagents"]?.array ?? []).compactMap { agent in
@@ -117,7 +118,84 @@ struct SubagentSummary: Identifiable, Equatable {
       let prompt = agent["prompt"]?.string ?? "Subagent"
       return SubagentSummary(
         id: id, title: agent["title"]?.string ?? String(prompt.prefix(80)), status: agent["status"]?.string ?? "",
-        childThreadId: agent["childThreadId"]?.string)
+        childThreadId: agent["childThreadId"]?.string, startedAt: agent["startedAt"]?.string.flatMap(Sidebar.parse),
+        completedAt: agent["completedAt"]?.string.flatMap(Sidebar.parse))
     }
+  }
+
+  /// threadRelationships.ts subagent edge status: the child thread's live
+  /// run, else its own status once it has run and this agent settled.
+  func lineageStatus(child: JSON?) -> String {
+    let status =
+      child?["activityRunStatus"]?.string
+      ?? (child?["latestRunId"]?.string != nil && !TranscriptRow.Agent.live(self.status)
+        ? child?["status"]?.string : nil) ?? self.status
+    return status == "rolled_back" ? "interrupted" : status
+  }
+
+  /// ThreadRelationshipsControl.tsx: these statuses list under "Previous agents".
+  static func finished(_ status: String) -> Bool {
+    ["completed", "failed", "error", "cancelled", "interrupted", "idle"].contains(status)
+  }
+}
+
+extension TranscriptRow {
+  struct Agent: Equatable {
+    let subagentId: String?
+    let providerTurnId: String?
+    let driver: String
+    var status: String
+    var startedAt: Double?
+    var completedAt: Double?
+
+    init(_ item: JSON) {
+      subagentId = item["subagentId"]?.string
+      providerTurnId = item["providerTurnId"]?.string
+      driver = item["driver"]?.string ?? ""
+      status = item["status"]?.string ?? ""
+      startedAt = item["startedAt"]?.string.flatMap(Sidebar.parse)
+      completedAt = item["completedAt"]?.string.flatMap(Sidebar.parse)
+    }
+
+    /// contracts `isOrchestrationV2WorkActive`.
+    static func live(_ status: String) -> Bool { ["pending", "running", "waiting"].contains(status) }
+  }
+
+  /// MessagesTimeline.logic.ts: consecutive subagents of one provider turn
+  /// share a group row, each with its live state from `projection.subagents`.
+  static func grouped(_ rows: [TranscriptRow], agents: [SubagentSummary], activeRunId: String?) -> [TranscriptRow] {
+    let live = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var result: [TranscriptRow] = []
+    result.reserveCapacity(rows.count)
+    for var row in rows {
+      if var agent = row.agent, let id = agent.subagentId, let state = live[id] {
+        agent.status = state.status
+        agent.startedAt = state.startedAt ?? agent.startedAt
+        agent.completedAt = state.completedAt ?? agent.completedAt
+        row.agent = agent
+        // The transcript re-renders a row when its revision changes.
+        var hasher = Hasher()
+        hasher.combine(row.revision)
+        hasher.combine(state.status)
+        hasher.combine(agent.startedAt)
+        hasher.combine(agent.completedAt)
+        row.revision = hasher.finalize()
+      }
+      guard var previous = result.last, previous.kind == row.kind, previous.runId == row.runId else {
+        result.append(row)
+        continue
+      }
+      if row.kind == .subagent, previous.agent?.providerTurnId == row.agent?.providerTurnId {
+        if previous.members.isEmpty { previous.members = [previous] }
+        previous.members.append(row)
+        var hasher = Hasher()
+        previous.members.forEach { hasher.combine($0.revision) }
+        previous.revision = hasher.finalize()
+        result[result.count - 1] = previous
+      } else {
+        result.append(row)
+      }
+    }
+    return result
   }
 }
