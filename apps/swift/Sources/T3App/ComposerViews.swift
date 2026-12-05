@@ -108,6 +108,8 @@ struct ComposerView: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: Bool.self) { $0.size.width < fullPillsWidth } action: { compactPills = $0 }
             .clipped()
+            // Ahead of the equally flexible Spacer, which would otherwise take half the free width.
+            .layoutPriority(1)
         }
         Spacer(minLength: 0)
         Button { pickImages() } label: {
