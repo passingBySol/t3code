@@ -163,6 +163,9 @@ extension TranscriptRow {
 
   /// MessagesTimeline.logic.ts: consecutive subagents of one provider turn
   /// share a group row, each with its live state from `projection.subagents`.
+  /// The active run's consecutive thoughts become one "Thinking" row showing
+  /// the latest, as the web's live activity row does, under the first
+  /// thought's id so the row updates in place.
   static func grouped(_ rows: [TranscriptRow], agents: [SubagentSummary], activeRunId: String?) -> [TranscriptRow] {
     let live = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     var result: [TranscriptRow] = []
@@ -192,6 +195,12 @@ extension TranscriptRow {
         previous.members.forEach { hasher.combine($0.revision) }
         previous.revision = hasher.finalize()
         result[result.count - 1] = previous
+      } else if row.kind == .reasoning, row.runId != nil, row.runId == activeRunId {
+        var hasher = Hasher()
+        hasher.combine(previous.revision)
+        hasher.combine(row.revision)
+        (row.id, row.startedAt, row.revision) = (previous.id, previous.startedAt, hasher.finalize())
+        result[result.count - 1] = row
       } else {
         result.append(row)
       }
