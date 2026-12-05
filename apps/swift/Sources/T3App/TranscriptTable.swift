@@ -8,9 +8,11 @@ import T3Net
 /// SwiftUI's ScrollView moves its content once per input event, so on a 120 Hz
 /// display some refreshes repeat the previous frame. NSScrollView with
 /// responsive scrolling samples the gesture every refresh, as Chromium does.
-/// Every row height is measured up front (one hosting controller per row,
-/// cached by id), so the table knows its exact size and opens at the bottom
-/// with real content instead of estimated gaps.
+/// Rows within a couple of screens of the viewport are measured (one hosting
+/// controller per row, cached by id) before they show, so the table opens at
+/// the bottom with real content; rows further away keep an estimate until the
+/// reader nears them. Measuring all of a long thread on every open, zoom or
+/// width change cost more than Electron's whole layout.
 struct TranscriptTable: NSViewRepresentable {
   struct Entry {
     let id: String
@@ -156,7 +158,9 @@ struct TranscriptTable: NSViewRepresentable {
       }
       if ids != oldIds {
         topRequested = false
+        _ = measureViewport(around: anchor.flatMap { anchor in ids.firstIndex(of: anchor.id) })
         table.reloadData()
+        scheduleDrain()
       } else if !resized.isEmpty {
         noteHeights(resized)
       }
@@ -235,12 +239,17 @@ struct TranscriptTable: NSViewRepresentable {
     }
 
     /// A row's own state changed its size (a command row expanding, say).
-    private func cellResized(_ cell: TranscriptCell) {
+    private func cellResized(_ cell: TranscriptCell) { heightChanged(cell, remeasure: true) }
+
+    /// Tells the table a row's height changed, on the next turn: the table may
+    /// be laying out now.
+    private func heightChanged(_ cell: TranscriptCell, remeasure: Bool = false) {
       guard resizePending.insert(cell.id).inserted else { return }
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         resizePending.remove(cell.id)
-        guard cells[cell.id] === cell, let index = entries.firstIndex(where: { $0.id == cell.id }), cell.measure()
+        guard cells[cell.id] === cell, let index = entries.firstIndex(where: { $0.id == cell.id }),
+          !remeasure || cell.measure()
         else { return }
         adjusting = true
         defer { adjusting = false }
@@ -274,10 +283,17 @@ struct TranscriptTable: NSViewRepresentable {
         animating || firstLayout
         ? NSRange(location: 0, length: 0) : table.rows(in: clip.bounds.insetBy(dx: 0, dy: -clip.bounds.height))
       var resized = IndexSet()
+      if firstLayout {
+        for id in cells.keys { stale.insert(id) }
+        let anchor = following ? nil : topAnchor().flatMap { anchor in entries.firstIndex { $0.id == anchor.id } }
+        noteHeights(measureViewport(around: anchor))
+        if !stale.isEmpty { scheduleDrain() }
+        return
+      }
       for (index, entry) in entries.enumerated() {
         guard let cell = cells[entry.id] else { continue }
         if widthChanged || force {
-          if !animating, NSLocationInRange(index, near) || near.length == 0 {
+          if !animating, NSLocationInRange(index, near) {
             if configure(cell, entry) { resized.insert(index) }
           } else {
             stale.insert(entry.id)
@@ -307,20 +323,33 @@ struct TranscriptTable: NSViewRepresentable {
       guard !stale.isEmpty else { return }
       if CACurrentMediaTime() - lastWidthChange < 0.12 { return scheduleDrain() }
       let middle = table.rows(in: clip.bounds).location
-      let batch = entries.indices.filter { stale.contains(entries[$0].id) }
-        .sorted { abs($0 - middle) < abs($1 - middle) }.prefix(8)
+      let batch = pendingNearViewport().sorted { abs($0 - middle) < abs($1 - middle) }.prefix(8)
+      guard !batch.isEmpty else { return }
       adjusting = true
       defer { adjusting = false }
       let anchor = following ? nil : topAnchor()
       var resized = IndexSet()
       for index in batch {
-        if let cell = cells[entries[index].id], configure(cell, entries[index]) { resized.insert(index) }
+        let assumed = cells[entries[index].id]?.height ?? estimatedHeight
+        let cell = cell(at: index)
+        if stale.contains(cell.id) { configure(cell, entries[index]) }
+        if cell.height != assumed { resized.insert(index) }
       }
       if !resized.isEmpty {
         noteHeights(resized)
         if following { scrollToBottom() } else if let anchor { restore(anchor) }
       }
-      if !stale.isEmpty { scheduleDrain() }
+      if !pendingNearViewport().isEmpty { scheduleDrain() }
+    }
+
+    /// Rows within two screens of the viewport that are unmeasured or stale.
+    private func pendingNearViewport() -> [Int] {
+      let range = table.rows(in: clip.bounds.insetBy(dx: 0, dy: -2 * max(clip.bounds.height, 400)))
+      guard range.length > 0 else { return [] }
+      return (range.location..<min(NSMaxRange(range), entries.count)).filter { index in
+        let id = entries[index].id
+        return cells[id]?.height == nil || stale.contains(id)
+      }
     }
 
     private func noteHeights(_ rows: IndexSet) {
@@ -374,6 +403,8 @@ struct TranscriptTable: NSViewRepresentable {
 
     private func show(_ reveal: Reveal) {
       guard let index = entries.firstIndex(where: { $0.id == reveal.id }) else { return }
+      let measured = measureViewport(around: max(0, index - 2))
+      if !measured.isEmpty { noteHeights(measured) }
       guard let top = reveal.top else {
         scroll(to: table.rect(ofRow: index).midY - clip.bounds.height / 2)
         following = atBottom
@@ -409,6 +440,7 @@ struct TranscriptTable: NSViewRepresentable {
       Debug.trace("scroll y \(Int(clip.bounds.minY)) height \(Int(table.frame.height)) following \(following)")
       refreshRail()
       checkTop()
+      scheduleDrain()
     }
 
     @objc private func frameChanged() {
@@ -459,13 +491,59 @@ struct TranscriptTable: NSViewRepresentable {
     func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-      (cell(at: row).height ?? 1) + (layout?.spacing ?? 0)
+      (cells[entries[row].id]?.height ?? estimatedHeight) + (layout?.spacing ?? 0)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+      // Normally measured ahead by `drain`; a fast jump can still land on an estimate.
+      let assumed = cells[entries[row].id]?.height ?? estimatedHeight
       let cell = cell(at: row)
-      if stale.contains(cell.id), configure(cell, entries[row]) { cellResized(cell) }
+      if stale.contains(cell.id) { configure(cell, entries[row]) }
+      if cell.height != assumed { heightChanged(cell) }
       return cell
+    }
+
+    /// For rows not measured yet: the mean of those that are. Cached for one
+    /// pass, since a reload asks it once per row.
+    private var estimatedHeight: CGFloat {
+      if let cachedEstimate { return cachedEstimate }
+      var (sum, count) = (CGFloat(0), 0)
+      for cell in cells.values { if let height = cell.height { sum += height; count += 1 } }
+      let estimate = count == 0 ? Zoom.px(80) : (sum / CGFloat(count)).rounded()
+      cachedEstimate = estimate
+      DispatchQueue.main.async { [weak self] in self?.cachedEstimate = nil }
+      return estimate
+    }
+    private var cachedEstimate: CGFloat?
+
+    /// Measures the rows that fill the viewport, from the bottom when
+    /// following, else around `anchor`, before the table lays them out.
+    private func measureViewport(around anchor: Int?) -> IndexSet {
+      guard !entries.isEmpty, lane.width > 1 else { return [] }
+      let span = max(clip.bounds.height, 400) * 1.5
+      var resized = IndexSet()
+      func measure(_ index: Int) -> CGFloat {
+        let entry = entries[index]
+        if let cell = cells[entry.id], cell.height != nil, !stale.contains(entry.id) { return cell.height! }
+        let created = cells[entry.id] == nil
+        let cell = cell(at: index)
+        if !created { configure(cell, entry) }
+        resized.insert(index)
+        return cell.height ?? 0
+      }
+      if let anchor, anchor < entries.count {
+        var covered: CGFloat = 0
+        var index = anchor
+        while index < entries.count, covered < span { covered += measure(index); index += 1 }
+        covered = 0
+        index = anchor - 1
+        while index >= 0, covered < span / 2 { covered += measure(index); index -= 1 }
+      } else {
+        var covered: CGFloat = 0
+        var index = entries.count - 1
+        while index >= 0, covered < span { covered += measure(index); index -= 1 }
+      }
+      return resized
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }

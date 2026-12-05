@@ -919,16 +919,30 @@ final class AppModel {
       onActivate?()
     }
     selectedThreadId = threadId
-    thread?.stop()
+    if let thread {
+      thread.stop()
+      if let state = thread.resumable { remember(state, for: thread.threadId) }
+    }
     guard let threadId, let connection else {
       thread = nil
       return
     }
-    let model = ThreadModel(threadId: threadId, connection: connection, capabilities: capabilities)
+    let resume = resumeCache.firstIndex { $0.id == threadId }.map { resumeCache.remove(at: $0).state }
+    let model = ThreadModel(threadId: threadId, connection: connection, capabilities: capabilities, resume: resume)
     thread = model
     model.start()
     // Opening a thread marks it read, as the web client does.
     if visit { Task { await perform(.visit, threadId: threadId) } }
+  }
+
+  /// Recently left threads, newest last: reopening one shows it at once and
+  /// asks the server only for events since, like the web's thread resume cache.
+  @ObservationIgnored private var resumeCache: [(id: String, state: ThreadState)] = []
+
+  private func remember(_ state: ThreadState, for threadId: String) {
+    resumeCache.removeAll { $0.id == threadId }
+    resumeCache.append((threadId, state))
+    if resumeCache.count > 8 { resumeCache.removeFirst() }
   }
 
   private func publishShell() {
@@ -1000,20 +1014,29 @@ final class ThreadModel {
   @ObservationIgnored private var task: Task<Void, Never>?
   @ObservationIgnored private var activeRunId: String?
 
-  init(threadId: String, connection: RpcConnection, capabilities: JSON) {
+  init(threadId: String, connection: RpcConnection, capabilities: JSON, resume: ThreadState? = nil) {
     self.threadId = threadId
     self.connection = connection
     self.capabilities = capabilities
+    if let resume {
+      state = resume
+      publish()
+    }
   }
+
+  /// What a later reopen can resume from: a loaded, undeleted thread.
+  var resumable: ThreadState? { state.projection != nil && state.status != .deleted ? state : nil }
 
   func start() {
     task = Task { [weak self, connection, threadId] in
-      let input: JSON = [
+      var fields: [String: JSON] = [
         "threadId": .string(threadId),
         "requestCompletionMarker": true,
         "acceptBoundedSnapshot": true,
         "acceptCompactTurnItems": true,
       ]
+      if let self, self.state.projection != nil { fields["afterSequence"] = .number(self.state.lastSequence) }
+      let input = JSON.object(fields)
       do {
         for try await items in connection.stream("orchestration.subscribeThread", payload: input) {
           guard let self else { return }
@@ -1574,20 +1597,40 @@ final class ThreadModel {
 /// energy an agent stream costs, so occluded apps defer it entirely.
 @MainActor final class Visibility {
   static let shared = Visibility()
-  private(set) var visible = true
+  /// Whether anyone can see the app: some window is on screen, and the screen
+  /// is neither locked nor asleep (a locked screen sends no occlusion change).
+  var visible: Bool {
+    Debug.environment["T3_ALWAYS_VISIBLE"] != nil
+      || (!locked && !asleep && NSApplication.shared.occlusionState.contains(.visible))
+  }
   var pending: [ObjectIdentifier: () -> Void] = [:]
+  private var locked = false
+  private var asleep = false
 
   private init() {
-    NotificationCenter.default.addObserver(
-      forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main
-    ) { _ in
+    let center = NotificationCenter.default
+    center.addObserver(forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { Visibility.shared.update() }
     }
+    let lock = { (locked: Bool) in
+      { (_: Notification) in MainActor.assumeIsolated { Visibility.shared.locked = locked; Visibility.shared.update() } }
+    }
+    let sleep = { (asleep: Bool) in
+      { (_: Notification) in MainActor.assumeIsolated { Visibility.shared.asleep = asleep; Visibility.shared.update() } }
+    }
+    let distributed = DistributedNotificationCenter.default()
+    distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: lock(true))
+    distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: lock(false))
+    let workspace = NSWorkspace.shared.notificationCenter
+    workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: sleep(true))
+    workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main, using: sleep(false))
   }
 
+  /// Installs the observers at launch, so no change is missed.
+  static func start() { _ = shared }
+
   private func update() {
-    // `T3_ALWAYS_VISIBLE` keeps rendering for scripted runs behind other windows.
-    visible = NSApplication.shared.occlusionState.contains(.visible) || Debug.environment["T3_ALWAYS_VISIBLE"] != nil
+    let visible = visible
     Debug.trace("app \(visible ? "visible" : "occluded")")
     guard visible else { return }
     let flush = pending

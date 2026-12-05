@@ -16,6 +16,7 @@ struct T3App: App {
     // CLI client, a forwarded port) raises SIGPIPE, which kills the app
     // silently. Ignored, the write fails with EPIPE and the caller handles it.
     signal(SIGPIPE, SIG_IGN)
+    Visibility.start()
     let state = AppState()
     _state = State(initialValue: state)
     DesktopShell.shared.attach(state)
@@ -192,7 +193,9 @@ struct RootView: View {
 
   /// A bare assignment snaps; the web slides the sidebar.
   private func toggleSidebar() {
-    withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+    // The web slides the sidebar in 200ms, linear; the default spring runs
+    // twice as long, and every frame lays out the whole pane.
+    withAnimation(.linear(duration: 0.2)) { columns = columns == .detailOnly ? .all : .detailOnly }
   }
 
   var body: some View {

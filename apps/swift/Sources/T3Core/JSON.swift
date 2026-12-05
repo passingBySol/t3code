@@ -116,17 +116,26 @@ extension JSON {
     try parse(Data(text.utf8))
   }
 
+  /// JSONSerialization's strings are bridged NSStrings, which Swift hashes
+  /// and compares a character at a time through CoreFoundation; a streaming
+  /// reply's text is hashed and compared on every update. Copy them native once.
+  private static func native(_ string: String) -> String {
+    var copy = string
+    copy.makeContiguousUTF8()
+    return copy
+  }
+
   init(foundation value: Any) {
     switch value {
     case let dictionary as [String: Any]:
       var fields: [String: JSON] = [:]
       fields.reserveCapacity(dictionary.count)
-      for (key, child) in dictionary { fields[key] = JSON(foundation: child) }
+      for (key, child) in dictionary { fields[Self.native(key)] = JSON(foundation: child) }
       self = .object(fields)
     case let array as [Any]:
       self = .array(array.map(JSON.init(foundation:)))
     case let string as String:
-      self = .string(string)
+      self = .string(Self.native(string))
     case let number as NSNumber:
       // JSONSerialization boxes booleans as NSNumber too.
       if CFGetTypeID(number) == CFBooleanGetTypeID() {
