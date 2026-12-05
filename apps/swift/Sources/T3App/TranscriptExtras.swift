@@ -30,8 +30,9 @@ struct SystemDividerRow: View {
         .onHover { hovering = $0 }
         .help(actionLabel ?? label)
         .accessibilityLabel(actionLabel ?? label)
+        .layoutPriority(1)
       } else {
-        content.padding(.horizontal, Zoom.px(8)).padding(.vertical, Zoom.px(4))
+        content.padding(.horizontal, Zoom.px(8)).padding(.vertical, Zoom.px(4)).layoutPriority(1)
       }
       line
     }
@@ -49,8 +50,12 @@ struct SystemDividerRow: View {
       Image(systemName: icon).font(.scaled(10, weight: .semibold)).accessibilityHidden(true)
       Text(label).fontWeight(.medium).fixedSize()
       if !detail.isEmpty {
-        Text("· \(detail)").opacity(0.7).lineLimit(1).truncationMode(.tail).frame(maxWidth: Zoom.px(320), alignment: .leading)
-          .layoutPriority(1)
+        // Wraps to a second line before truncating; the hairlines take only what is left.
+        CappedWidth(width: Zoom.px(320)) {
+          Text("· \(detail)").opacity(0.7).lineLimit(2).truncationMode(.tail)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .layoutPriority(1)
       }
       if let actionText {
         Text("· \(actionText)").fontWeight(.semibold).foregroundStyle(Theme.foreground).fixedSize()

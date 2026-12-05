@@ -101,7 +101,7 @@ private struct TableLayout: Layout {
 
 /// Proposes at most `width`, so a cell wraps there even in a horizontal
 /// scroll view, whose width proposal is unbounded.
-private struct CappedWidth: Layout {
+struct CappedWidth: Layout {
   let width: CGFloat
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
