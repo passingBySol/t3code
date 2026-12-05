@@ -110,6 +110,8 @@ struct RootView: View {
   /// The environment Settings edits; the window's selection stays put.
   @State private var settingsEnvironment: String?
   @State private var settingsProject: String?
+  /// The server and thread open when Settings opened; pairing a server there selects the new one.
+  @State private var beforeSettings: (key: String?, tag: String?)?
   @State private var columns = NavigationSplitViewVisibility.all
 
   /// Window-wide commands (AppSidebarLayout.tsx, _chat.tsx, Sidebar.tsx, CommandPalette.tsx).
@@ -224,6 +226,18 @@ struct RootView: View {
       .environment(\.environmentConnected, model.phase == .live)
       .shortcutHandlers(handlers(model))
       .onChange(of: state.selectionTag) { state.recordVisit() }
+      .onChange(of: settingsPage == nil) { _, closed in
+        guard closed else {
+          beforeSettings = (state.selectedKey, state.selectionTag)
+          return
+        }
+        guard let before = beforeSettings else { return }
+        beforeSettings = nil
+        // A thread opened while Settings was up (palette, notification) stays.
+        guard state.current?.selectedThreadId == nil, state.current?.draftProjectId == nil else { return }
+        if let key = before.key, state.environment(key) != nil { state.selectedKey = key }
+        if let tag = before.tag, state.selectionTag != tag { state.select(tag: tag) }
+      }
       .modifier(ScriptedPullRequest(model: model))
       .onReceive(NotificationCenter.default.publisher(for: .showSettings)) { note in
         settingsPage = note.object as? SettingsPage ?? settingsPage ?? .general
