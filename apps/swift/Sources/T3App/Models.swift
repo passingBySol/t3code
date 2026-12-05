@@ -38,6 +38,8 @@ struct TranscriptRow: Identifiable, Equatable {
   /// Divider rows: red, as "Run interrupted" is; and the thread their action opens.
   let danger: Bool
   let linkedThreadId: String?
+  /// Handoff rows: the model selections on each side.
+  let handoff: (from: [JSON], to: JSON)?
   /// Changes whenever the source item does. SwiftUI diffs rows on every
   /// publish; comparing a streaming message's full text each time would cost
   /// O(length) per row per frame.
@@ -74,6 +76,7 @@ struct TranscriptRow: Identifiable, Equatable {
     let lifecycle = TranscriptRow.lifecycle(item)
     danger = lifecycle?.danger ?? false
     linkedThreadId = lifecycle?.threadId
+    handoff = item["type"]?.string == "handoff" ? TranscriptRow.handoffEndpoints(item) : nil
     var hasher = Hasher()
     hasher.combine(item["updatedAt"]?.string)
     hasher.combine(item["status"]?.string)
@@ -119,15 +122,11 @@ struct TranscriptRow: Identifiable, Equatable {
     case "proposed_plan":
       (kind, title, body) = (.plan, "Proposed plan", item["markdown"]?.string ?? "")
     case "handoff":
-      // handoff.ts `resolveHandoffEndpoints`, by model slug where the item names one.
+      // The body keeps raw ids for find and copy; the divider shows display names.
       let from = (item["fromModelSelections"]?.array ?? []).compactMap { $0["model"]?.string ?? $0["instanceId"]?.string }
       let sources = from.isEmpty ? (item["fromProviderInstanceIds"]?.array ?? []).compactMap(\.string) : from
       let target = item["toModel"]?.string ?? item["toProviderInstanceId"]?.string ?? ""
-      let failed = item["status"]?.string == "failed"
-      (kind, title, body) = (
-        .notice, failed ? "Context handoff failed" : "Context handoff",
-        sources.isEmpty ? target : "\(sources.joined(separator: ", ")) → \(target)"
-      )
+      (kind, title, body) = (.divider, "Context handoff", sources.isEmpty ? target : "\(sources.joined(separator: ", ")) → \(target)")
     case "todo_list":
       let steps = item["steps"]?.array?.map { step in
         let mark = step["status"]?.string == "completed" ? "☑" : step["status"]?.string == "running" ? "◐" : "☐"

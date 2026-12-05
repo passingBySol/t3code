@@ -12,6 +12,8 @@ struct SystemDividerRow: View {
   var actionLabel: String?
   /// Shown in the pill, for an action the label alone does not suggest.
   var actionText: String?
+  /// Shown after the label in place of `detail`, without its "·".
+  var accessory: AnyView?
   var action: (() -> Void)?
   @State private var hovering = false
 
@@ -49,7 +51,9 @@ struct SystemDividerRow: View {
     HStack(spacing: Zoom.px(6)) {
       Image(systemName: icon).font(.scaled(10, weight: .semibold)).accessibilityHidden(true)
       Text(label).fontWeight(.medium).fixedSize()
-      if !detail.isEmpty {
+      if let accessory {
+        accessory
+      } else if !detail.isEmpty {
         // Wraps to a second line before truncating; the hairlines take only what is left.
         CappedWidth(width: Zoom.px(320)) {
           Text("· \(detail)").opacity(0.7).lineLimit(2).truncationMode(.tail)

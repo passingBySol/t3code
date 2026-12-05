@@ -86,7 +86,7 @@ struct ThreadView: View {
         let mark = findMark(row.id)
         let size = Self.hash(
           row.revision, row.kind, row.title, row.streaming, running, hasWorktree, extras.revertTargets[row.id],
-          extras.resumableRunId == row.runId)
+          extras.resumableRunId == row.runId, row.handoff == nil ? 0 : providers.count)
         entries.append(.init(id: row.id, version: Self.hash(size, selectable, hovered, mark), sizeVersion: size) {
           AnyView(
             rowView(row, hovered: hovered)
@@ -498,6 +498,21 @@ struct ThreadView: View {
           icon: "xmark", label: row.title, detail: row.body, danger: true, actionLabel: "Resume thread",
           actionText: "Resume"
         ) { Task { await model.resume() } }
+      } else if let handoff = row.handoff {
+        SystemDividerRow(
+          icon: "arrow.left.arrow.right", label: row.title, danger: row.danger,
+          accessory: AnyView(
+            HStack(spacing: Zoom.px(6)) {
+              ForEach(Array(handoff.from.enumerated()), id: \.offset) { index, selection in
+                HStack(spacing: 0) {
+                  HandoffEndpoint(selection: selection, providers: providers)
+                  if index < handoff.from.count - 1 { Text(",") }
+                }
+              }
+              if !handoff.from.isEmpty { Image(systemName: "arrow.right").font(.scaled(10)) }
+              HandoffEndpoint(selection: handoff.to, providers: providers)
+            }
+            .opacity(0.7)))
       } else if let linked = row.linkedThreadId {
         SystemDividerRow(
           icon: "arrow.triangle.branch", label: row.title, detail: row.body, danger: row.danger,

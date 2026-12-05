@@ -62,9 +62,9 @@ struct HandoffDivider: View {
       line
       Image(systemName: "arrow.left.arrow.right")
       Text("Context handoff pending").fontWeight(.medium)
-      endpoint(handoff.from)
+      HandoffEndpoint(selection: handoff.from, providers: providers)
       Image(systemName: "arrow.right").font(.scaled(10))
-      endpoint(handoff.to)
+      HandoffEndpoint(selection: handoff.to, providers: providers)
       line
     }
     .font(Theme.Text.xs)
@@ -77,13 +77,22 @@ struct HandoffDivider: View {
     Rectangle().fill(Theme.border).frame(height: 1).frame(minWidth: Zoom.px(12))
   }
 
-  private func endpoint(_ selection: JSON) -> some View {
-    let provider = providers.first { $0.id == selection["instanceId"]?.string }
+}
+
+/// V2LifecycleRow.tsx `HandoffEndpoint`: the provider's mark and the model's
+/// display name, else the slug, else the provider's name.
+struct HandoffEndpoint: View {
+  let selection: JSON
+  let providers: [ProviderOption]
+
+  var body: some View {
+    let instance = selection["instanceId"]?.string ?? ""
+    let provider = providers.first { $0.id == instance }
     let slug = selection["model"]?.string ?? ""
     let name = provider?.models.first { $0.id == slug }?.name ?? slug
-    return HStack(spacing: Zoom.px(4)) {
+    HStack(spacing: Zoom.px(4)) {
       ProviderMarkView(driver: provider?.driver ?? "").frame(width: Zoom.px(12), height: Zoom.px(12))
-      Text(name.isEmpty ? provider?.name ?? "" : name)
+      Text(name.isEmpty ? provider?.name ?? instance : name)
     }
     .fixedSize()
   }

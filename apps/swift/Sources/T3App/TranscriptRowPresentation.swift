@@ -47,6 +47,19 @@ extension TranscriptRow {
     }
   }
 
+  /// handoff.ts `resolveHandoffEndpoints`, without the runs lookup: a source
+  /// named only by instance shows its provider's name.
+  static func handoffEndpoints(_ item: JSON) -> (from: [JSON], to: JSON) {
+    let selections = item["fromModelSelections"]?.array ?? []
+    let from =
+      selections.isEmpty
+      ? (item["fromProviderInstanceIds"]?.array ?? []).compactMap(\.string).map { JSON.object(["instanceId": .string($0)]) }
+      : selections
+    var to: [String: JSON] = ["instanceId": item["toProviderInstanceId"] ?? .null]
+    if let model = item["toModel"], !model.isNull { to["model"] = model }
+    return (from, .object(to))
+  }
+
   /// A file edit's verb follows its status, so a change waiting for approval
   /// or declined never reads as done (work-log/presentation.ts verbs).
   static func fileChangeTitle(_ item: JSON) -> String {
