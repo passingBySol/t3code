@@ -68,6 +68,15 @@ public enum ThreadCommands {
     ]
   }
 
+  /// commands.ts `forkThreadTo`: the finished conversation onto another provider instance or model.
+  public static func forkTo(sourceThreadId: String, targetThreadId: String, modelSelection: JSON) -> [String: JSON] {
+    [
+      "type": "thread.fork", "createdBy": "user", "creationSource": "web",
+      "sourceThreadId": .string(sourceThreadId), "targetThreadId": .string(targetThreadId),
+      "sourcePoint": ["type": "latest_finished"], "modelSelection": modelSelection,
+    ]
+  }
+
   public static func stop(threadId: String, serverStops: Bool, activeRunId: String?) -> [String: JSON]? {
     if serverStops { return command("thread.stop", threadId) }
     guard let activeRunId else { return nil }
@@ -201,6 +210,7 @@ public enum ThreadCommands {
       create(threadId: t, projectId: "p1", title: "T", modelSelection: selection, runtimeMode: "full-access", worktreePath: nil),
       fork(sourceThreadId: t, targetThreadId: "t2", runId: "run-1"),
       fork(sourceThreadId: t, targetThreadId: "t2", runId: nil),
+      forkTo(sourceThreadId: t, targetThreadId: "t2", modelSelection: selection),
       stop(threadId: t, serverStops: true, activeRunId: nil)!,
       stop(threadId: t, serverStops: false, activeRunId: "run-1")!,
       cancelQueued(threadId: t, runId: "run-2"), editQueued(threadId: t, runId: "run-2", text: "edit"),

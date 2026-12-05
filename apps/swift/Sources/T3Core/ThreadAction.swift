@@ -2,7 +2,7 @@ import Foundation
 
 /// Sidebar thread actions, each with its reverse (see AGENTS.md "Reverse states").
 public enum ThreadAction: Sendable {
-  case pin, unpin, settle, unsettle, unsnooze, archive, unarchive, delete, visit
+  case pin, unpin, settle, unsettle, unsnooze, archive, unarchive, delete, visit, markUnread
   case reorderPinned(orderKey: String), reorderActive(orderKey: String)
   case snooze(until: Date)
   case rename(String)
@@ -49,6 +49,7 @@ public enum ThreadAction: Sendable {
     case .rename(let title):
       command["type"] = "thread.metadata.update"
       command["title"] = .string(title)
+    case .markUnread: command["type"] = "thread.mark-unread"
     case .regenerateTitle:
       command["type"] = "thread.metadata.update"
       command["regenerateTitle"] = true

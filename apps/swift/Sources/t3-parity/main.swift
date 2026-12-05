@@ -455,7 +455,7 @@ if arguments.first == "chat-canvas", arguments.count == 2 {
 // `t3-parity commands` prints every sidebar action command, for schema checks.
 if arguments.first == "commands" {
   let actions: [ThreadAction] = [
-    .pin, .unpin, .settle, .unsettle, .unsnooze, .archive, .unarchive, .delete, .visit,
+    .pin, .unpin, .settle, .unsettle, .unsnooze, .archive, .unarchive, .delete, .visit, .markUnread,
     .snooze(until: Date(timeIntervalSince1970: 1_800_000_000)), .rename("New title"), .regenerateTitle,
     .reorderPinned(orderKey: "mn"), .reorderActive(orderKey: "b"),
   ]
