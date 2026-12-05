@@ -317,7 +317,13 @@ final class TerminalModel {
     attach(id)
   }
 
-  func close(_ id: String) {
+  /// The pane waiting on "Close terminal?"; the web asks before every close.
+  var closing: String?
+
+  func close(_ id: String) { closing = id }
+
+  func confirmClose(_ id: String) {
+    closing = nil
     let session = sessions[id]
     remove(id)
     Task { await session?.close() }
@@ -407,6 +413,19 @@ struct TerminalPanel: View {
     .background(TerminalTheme.background)
     .shortcutAnchor("terminal")
     .task { await model.run() }
+    // Closing the last terminal hides the drawer, as on the web.
+    .onChange(of: model.allIds.isEmpty) { _, empty in if empty { close() } }
+    .alert(
+      "Close terminal “\(model.closing.map(model.label) ?? "")”?",
+      isPresented: Binding(get: { model.closing != nil }, set: { if !$0 { model.closing = nil } })
+    ) {
+      if let id = model.closing {
+        Button("Close", role: .destructive) { model.confirmClose(id) }
+      }
+      Button("Cancel", role: .cancel) { model.closing = nil }
+    } message: {
+      Text("This stops the running process and clears its history.")
+    }
   }
 
   private var toolbar: some View {
@@ -533,6 +552,36 @@ enum TerminalTheme {
   }
 }
 
+/// Prompt glyphs (powerline, Nerd Font icons) live in the private use area, which
+/// no system font covers; the web lists the usual Nerd Fonts after SF Mono
+/// (ghostty/surface.ts `TERMINAL_GLYPH_FALLBACKS`).
+enum TerminalFont {
+  /// Full Nerd Fonts, web order, Mono variants first so icons keep one cell.
+  private static let full = [
+    "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrainsMono NF", "FiraCode Nerd Font Mono",
+    "FiraCode Nerd Font", "Hack Nerd Font Mono", "Hack Nerd Font", "MesloLGS Nerd Font Mono", "MesloLGS NF",
+    "CaskaydiaCove Nerd Font Mono", "CaskaydiaCove Nerd Font",
+  ]
+  /// Glyph-only fonts, usable only as a fallback after SF Mono.
+  private static let symbols = ["Symbols Nerd Font Mono", "Symbols Nerd Font", "PowerlineSymbols"]
+
+  static func make(size: CGFloat) -> NSFont {
+    let families = NSFontManager.shared.availableFontFamilies
+    let installed = Set(families)
+    // A full Nerd Font is the face itself: SwiftTerm derives bold and italic
+    // without the cascade list, so a fallback would cover regular text only.
+    let nerd = full.first(where: installed.contains)
+      ?? families.first { $0.hasSuffix("Nerd Font Mono") && !$0.hasPrefix("Symbols") }
+    if let nerd, let font = NSFontManager.shared.font(withFamily: nerd, traits: [], weight: 5, size: size) {
+      return font
+    }
+    let base = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    let cascade = symbols.filter(installed.contains).map { NSFontDescriptor(fontAttributes: [.family: $0]) }
+    guard !cascade.isEmpty else { return base }
+    return NSFont(descriptor: base.fontDescriptor.addingAttributes([.cascadeList: cascade]), size: size) ?? base
+  }
+}
+
 private extension NSColor {
   convenience init(hex: UInt32, alpha: CGFloat = 1) {
     self.init(
@@ -579,7 +628,7 @@ struct EmulatorView: NSViewRepresentable {
   func makeNSView(context: Context) -> T3TerminalView {
     // A zero frame would start a 1×1 terminal and resize the server's shell to it.
     let view = T3TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 230))
-    view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    view.font = TerminalFont.make(size: 13)
     TerminalTheme.apply(to: view)
     view.changeScrollback(10_000)
     view.optionAsMetaKey = true
