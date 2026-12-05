@@ -262,7 +262,7 @@ struct ThreadView: View {
       ToolbarSpacerIfAvailable()
       ToolbarItem(placement: .primaryAction) {
         HStack(spacing: Zoom.px(4)) {
-          PanelToggle(icon: "list.bullet.rectangle", on: detailsInline ? showingDetails : showingDetailsPopover) {
+          PanelToggle(icon: "sidebar.right", on: detailsInline ? showingDetails : showingDetailsPopover) {
             if detailsInline { showingDetails.toggle() } else { showingDetailsPopover.toggle() }
           }
           .help("Toggle thread details")
