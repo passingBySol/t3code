@@ -7,7 +7,7 @@ import T3Net
 /// while this row is on screen, which is the web's cadence too.
 struct WorkingRow: View {
   static let id = "working-indicator-row"
-  /// Run start in ms since 1970; nil while the server has not reported it.
+  /// Work start in ms since 1970 (`ThreadModel.runStartedAt`).
   let startedAt: Double?
 
   var body: some View {

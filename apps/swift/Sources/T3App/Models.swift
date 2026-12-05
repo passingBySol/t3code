@@ -948,8 +948,14 @@ final class ThreadModel {
   var rows: [TranscriptRow] = []
   var title = ""
   var running = false
-  /// When the active run started (ms since 1970), for the "Working for" row.
+  /// When the active run's work started (ms since 1970), else when this
+  /// client sent the prompt the server has not picked up yet.
   var runStartedAt: Double?
+  /// ChatView.tsx `localDispatch`: the send time (ms since 1970) and the
+  /// latest run then, until a run picks the prompt up.
+  private(set) var pendingSend: (at: Double, latestRunId: String?)?
+  /// The "Working for" row shows from the send, as on the web.
+  var working: Bool { running || pendingSend != nil }
   var error: String?
   var deleted = false
   var settings: ComposerSettings?
@@ -1106,7 +1112,15 @@ final class ThreadModel {
       ["preparing", "starting", "running", "waiting"].contains($0["status"]?.string ?? "")
     }
     activeRunId = active?.id
-    let nextStart = (active?["startedAt"]?.string ?? active?["requestedAt"]?.string).flatMap(Sidebar.parse)
+    let runs = projection["runs"]?.array ?? []
+    if let sent = pendingSend, active != nil || (runs.last?.id != sent.latestRunId && runs.last?["status"]?.string != "queued") {
+      pendingSend = nil
+    }
+    // contracts `orchestrationV2RunWorkStartedAt`, else session-logic.ts `deriveActiveWorkStartedAt`'s send time.
+    let workStart = active.flatMap { run in
+      (run["workStartedAt"]?.string ?? run["startedAt"]?.string ?? run["requestedAt"]?.string).flatMap(Sidebar.parse)
+    }
+    let nextStart = workStart ?? pendingSend?.at
     if nextStart != runStartedAt { runStartedAt = nextStart }
     if running != (active != nil) {
       running = active != nil
@@ -1249,18 +1263,25 @@ final class ThreadModel {
       return true
     }
     let messageId = UUID().uuidString.lowercased()
+    if !running {
+      pendingSend = (Date().timeIntervalSince1970 * 1000, state.projection?["runs"]?.array?.last?.id)
+      runStartedAt = pendingSend?.at
+    }
     let attachments: [JSON]
     do {
       attachments = try await uploadAttachments(images, connection: connection)
     } catch {
       self.error = "Could not upload attachments: \(SendFailure.describe(error))"
+      pendingSend = nil
       return false
     }
-    return await dispatch(
+    let sent = await dispatch(
       ThreadCommands.send(
         threadId: threadId, messageId: messageId, text: trimmed, attachments: attachments,
         serverResolved: capabilities["serverResolvedCommandContext"]?.bool == true, activeRunId: activeRunId,
         delivery: running ? delivery : .auto))
+    if !sent { pendingSend = nil }
+    return sent
   }
 
   func interrupt() async {

@@ -104,7 +104,7 @@ struct ThreadView: View {
         })
       }
     }
-    if model.running {
+    if model.working {
       let version = Self.hash(model.runStartedAt)
       entries.append(.init(id: WorkingRow.id, version: version, sizeVersion: version) {
         AnyView(WorkingRow(startedAt: model.runStartedAt))
