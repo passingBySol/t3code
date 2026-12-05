@@ -17,7 +17,7 @@ final class TerminalSession {
   @ObservationIgnored var sink: ((String) -> Void)? {
     didSet { sink?(Self.reset + history) }
   }
-  /// The shell exited; the drawer closes its pane, as the web does.
+  /// The shell exited or the server closed it; the drawer closes its pane, as the web does.
   @ObservationIgnored var onExit: (() -> Void)?
   @ObservationIgnored let connection: RpcConnection
   @ObservationIgnored let threadId: String
@@ -62,11 +62,13 @@ final class TerminalSession {
     return input
   }
 
-  func start() {
+  /// `resume` only reattaches: the server answers `closed` for a terminal
+  /// closed earlier instead of launching it again, so a new pane must not set it.
+  func start(resume: Bool) {
     stop()
     var input = launch
     input["restartIfNotRunning"] = true
-    input["resume"] = true
+    input["resume"] = .bool(resume)
     task = Task { [weak self, connection] in
       do {
         for try await events in connection.stream("terminal.attach", payload: .object(input)) {
@@ -102,6 +104,11 @@ final class TerminalSession {
       history = event["snapshot"]?["history"]?.string ?? ""
       sink?(Self.reset + history)
       status = event["snapshot"]?["status"]?.string ?? "running"
+      // A shell that exited while detached comes back as an exited snapshot.
+      if status == "exited" {
+        onExit?()
+        return
+      }
       if let input = Debug.environment["T3_TERMINAL_INPUT"], !scriptedInput, id == "term-1" {
         scriptedInput = true
         Task { [weak self] in
@@ -117,10 +124,9 @@ final class TerminalSession {
     case "cleared":
       history = ""
       sink?(Self.reset)
-    case "exited":
-      status = "exited"
+    case "exited", "closed":
+      status = event["type"]?.string ?? ""
       onExit?()
-    case "closed": status = "closed"
     case "error": error = event["message"]?.string
     default: return
     }
@@ -237,7 +243,7 @@ final class TerminalModel {
       groups = saved.groups
       active = saved.active
     }
-    allIds.forEach(attach)
+    allIds.forEach { attach($0, resume: true) }
     do {
       for try await events in connection.stream("subscribeTerminalMetadata", payload: [:]) {
         for event in events { applyMetadata(event) }
@@ -267,7 +273,7 @@ final class TerminalModel {
       let live = terminals.filter {
         $0["threadId"]?.string == threadId && ["running", "starting"].contains($0["status"]?.string ?? "")
       }.compactMap { $0["terminalId"]?.string }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-      if live.isEmpty { newTerminal() } else { live.forEach(addGroup) }
+      if live.isEmpty { newTerminal() } else { live.forEach { addGroup($0, resume: true) } }
       if Debug.environment["T3_TERMINAL_SPLIT"] != nil { split(stacked: false) }
     case "upsert": event["terminal"].map(record)
     case "remove":
@@ -284,24 +290,26 @@ final class TerminalModel {
     return "term-\(number)"
   }
 
-  private func attach(_ id: String) {
+  /// A pane whose shell ended is closed like a user close (`onSessionExited`),
+  /// so the server forgets it and the next new pane gets a fresh shell.
+  private func attach(_ id: String, resume: Bool) {
     guard sessions[id] == nil else { return }
     let session = TerminalSession(id: id, connection: connection, threadId: threadId, cwd: cwd, worktreePath: worktreePath)
-    session.onExit = { [weak self] in self?.remove(id) }
+    session.onExit = { [weak self] in self?.end(id) }
     sessions[id] = session
-    session.start()
+    session.start(resume: resume)
   }
 
-  private func addGroup(_ id: String) {
+  private func addGroup(_ id: String, resume: Bool) {
     groups.append(Group(id: "group-\(id)", ids: [id]))
     active = id
-    attach(id)
+    attach(id, resume: resume)
   }
 
   func newTerminal() {
     let id = nextId()
     serverIds.insert(id)
-    addGroup(id)
+    addGroup(id, resume: false)
   }
 
   /// Inserts after the active pane; a no-op once the group holds four.
@@ -314,7 +322,7 @@ final class TerminalModel {
     groups[index].ids.insert(id, at: position)
     if group.ids.count == 1 { groups[index].stacked = stacked }
     active = id
-    attach(id)
+    attach(id, resume: false)
   }
 
   /// The pane waiting on "Close terminal?"; the web asks before every close.
@@ -324,6 +332,10 @@ final class TerminalModel {
 
   func confirmClose(_ id: String) {
     closing = nil
+    end(id)
+  }
+
+  private func end(_ id: String) {
     let session = sessions[id]
     remove(id)
     Task { await session?.close() }
