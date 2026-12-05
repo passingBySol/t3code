@@ -223,6 +223,15 @@ final class PreviewModel {
     }
   }
 
+  /// A forwarded URL as the environment sees it, so the address bar shows the
+  /// remote's port rather than this Mac's forward of it.
+  func display(_ url: String) -> String {
+    guard let port = Loopback.port(of: url),
+      let remote = Self.forwards[environmentKey]?.first(where: { $0.value.localPort == port })?.key
+    else { return url }
+    return Loopback.rewrite(url, localPort: remote)
+  }
+
   /// Per environment, for the app's lifetime, like the desktop's forwards.
   private static var forwards: [String: [Int: PortForwarder]] = [:]
   /// In-flight `PortForwarder.start` by "<environment>|<port>".
@@ -576,6 +585,8 @@ struct PreviewPanel: View {
         ContentUnavailableView(
           "No browser tabs", systemImage: "globe",
           description: Text("Open a page here, or ask the agent to open one."))
+        // Fills the panel, so the tab bar and address field stay at the top.
+        .frame(maxHeight: .infinity)
       }
       if let artifact = model.artifact {
         HStack(spacing: 8) {
@@ -750,13 +761,13 @@ private struct LocalTabView: View {
       }
     }
     .onAppear {
-      address = browser.url
+      address = model.display(browser.url)
       browser.onPick = { [weak model, weak browser] element in
         guard let model, let browser else { return }
         Task { await ElementPicker.deliver(element, from: browser, model: model) }
       }
     }
-    .onChange(of: browser.url) { address = browser.url }
+    .onChange(of: browser.url) { address = model.display(browser.url) }
     .shortcutHandlers(
       PreviewViewMenu.handlers(
         zoom: browser.zoom, setZoom: { browser.zoom = $0 }, reload: { browser.webView.reload() },
