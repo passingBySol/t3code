@@ -757,6 +757,9 @@ struct DraftView: View {
   var serverLabel: String?
 
   var body: some View {
+    // `project(_:)` reads the unobserved shell; `sections` changes with it, so a
+    // project added just before this draft opened shows its title once it lands.
+    let _ = model.sections
     VStack(spacing: 0) {
       ContentUnavailableView(
         "New thread", systemImage: "square.and.pencil",
@@ -849,8 +852,11 @@ struct RowView: View {
     case .assistant:
       MarkdownView(text: row.body)
     case .reasoning:
-      Text(row.body.isEmpty ? "Thinking…" : row.body)
-        .font(Theme.Text.sm).italic().foregroundStyle(Theme.mutedForeground).lineLimit(row.streaming ? nil : 3)
+      // Live, one line of the newest text like the web's work entry; a growing
+      // thought would otherwise push the transcript down paragraph by paragraph.
+      Text(row.body.isEmpty ? "Thinking…" : row.streaming ? row.body.split(whereSeparator: \.isWhitespace).joined(separator: " ") : row.body)
+        .font(Theme.Text.sm).italic().foregroundStyle(Theme.mutedForeground)
+        .lineLimit(row.streaming ? 1 : 3).truncationMode(row.streaming ? .head : .tail)
     case .tool, .notice:
       VStack(alignment: .leading, spacing: 2) {
         text(row.title).font(Theme.Text.mono).lineLimit(2)
