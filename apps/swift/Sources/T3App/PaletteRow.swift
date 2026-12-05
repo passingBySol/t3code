@@ -51,8 +51,6 @@ struct PaletteRow: View {
       Image(systemName: name).font(.scaled(13)).foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
     case .project(let name):
       ProjectMonogram(name: name)
-    case .glyph(let kind):
-      LucideGlyph(kind: kind).icon(size: Zoom.px(15)).foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
     case .theme(let light, let dark):
       HStack(spacing: -Zoom.px(4)) {
         ForEach([light, dark].indices, id: \.self) { index in
@@ -72,7 +70,7 @@ struct PaletteRow: View {
     HStack(spacing: Zoom.px(8)) {
       if let pr = item.pullRequest {
         HStack(spacing: 2) {
-          LucideGlyph(kind: .pullRequest).icon(size: Zoom.px(11))
+          Image(systemName: "arrow.triangle.pull")
           Text(pr.text).monospacedDigit()
         }
         .font(.scaled(11)).foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(pr.color))

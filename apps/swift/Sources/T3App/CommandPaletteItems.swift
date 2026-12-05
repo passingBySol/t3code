@@ -11,7 +11,6 @@ struct PaletteItem: Identifiable {
   enum Icon {
     case symbol(String)
     case project(String)
-    case glyph(LucideGlyph.Kind)
     /// A theme's light and dark canvas and accent colors.
     case theme(light: [UInt32], dark: [UInt32])
   }

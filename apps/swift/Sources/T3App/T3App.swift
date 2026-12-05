@@ -217,7 +217,7 @@ struct RootView: View {
           .toolbar {
             // The web keeps the toggle where it was once the sidebar is hidden.
             if columns == .detailOnly {
-              ToolbarItem(placement: .navigation) { SidebarToggleButton(open: false, action: toggleSidebar) }
+              ToolbarItem(placement: .navigation) { SidebarToggleButton(action: toggleSidebar) }
                 .sharedBackgroundHidden()
             }
           }

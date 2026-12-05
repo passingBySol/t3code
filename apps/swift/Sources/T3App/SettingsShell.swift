@@ -115,7 +115,7 @@ struct SettingsSidebar: View {
             .padding(.horizontal, 5).frame(height: 18)
             .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.border) }
         } else {
-          Button { query = "" } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+          Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 12)) }
             .buttonStyle(.plain).foregroundStyle(Theme.mutedForeground).help("Clear settings search")
             .accessibilityLabel("Clear settings search")
         }

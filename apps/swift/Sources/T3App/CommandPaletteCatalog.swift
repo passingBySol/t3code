@@ -242,13 +242,13 @@ import T3Core
     if state.environments.contains(where: { $0.capabilities["pullRequests"]?.bool == true }) {
       items.append(
         PaletteItem(
-          id: "action:pull-requests", title: "Open pull requests", icon: .glyph(.pullRequest),
+          id: "action:pull-requests", title: "Open pull requests", icon: .symbol("arrow.triangle.pull"),
           searchTerms: ["pull requests", "prs", "pr", "github", "review", "merge", "branch"],
           action: .run { perform { NotificationCenter.default.post(name: .showPullRequests, object: nil) } }))
     }
     items.append(
       PaletteItem(
-        id: "action:usage", title: "Open usage", icon: .glyph(.usage),
+        id: "action:usage", title: "Open usage", icon: .symbol("chart.bar"),
         searchTerms: ["usage", "use", "tokens", "cost", "spend", "limits", "stats", "analytics"], shortcut: "usage.open",
         action: .run { perform { settings(.usage) } }))
     items.append(

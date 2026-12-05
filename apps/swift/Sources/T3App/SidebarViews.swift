@@ -123,7 +123,7 @@ struct SidebarSearchHeader: View {
           }
         if !query.isEmpty {
           Button { query = "" } label: {
-            Image(systemName: "xmark").font(.scaled(10, weight: .semibold))
+            Image(systemName: "xmark.circle.fill").font(.scaled(12))
           }
           .buttonStyle(.plain)
           .foregroundStyle(Theme.mutedForeground)
@@ -151,15 +151,12 @@ struct SidebarIconButton: View {
   let icon: String
   let label: String
   var size: CGFloat = 32
-  var glyph: LucideGlyph.Kind?
   let action: () -> Void
   @State private var hovered = false
 
   var body: some View {
     Button(action: action) {
-      Group {
-        if let glyph { LucideGlyph(kind: glyph).icon(size: Zoom.px(16)) } else { Image(systemName: icon).font(.scaled(14)) }
-      }
+      Image(systemName: icon).font(.scaled(14))
         .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground.opacity(0.75))
         .frame(width: Zoom.px(size), height: Zoom.px(size))
         .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
@@ -861,10 +858,10 @@ struct SidebarFooter: View {
         SidebarIconButton(icon: "gearshape", label: "Settings") {
           NotificationCenter.default.post(name: .showSettings, object: nil)
         }
-        SidebarIconButton(icon: "", label: "Pull requests", glyph: .pullRequest) {
+        SidebarIconButton(icon: "arrow.triangle.pull", label: "Pull requests") {
           NotificationCenter.default.post(name: .showPullRequests, object: nil)
         }
-        SidebarIconButton(icon: "", label: "Usage", glyph: .usage) { showingUsage = true }
+        SidebarIconButton(icon: "chart.bar", label: "Usage") { showingUsage = true }
         Spacer()
         SidebarIconButton(icon: "archivebox", label: "Archived threads") {
           NotificationCenter.default.post(name: .showArchived, object: nil)
@@ -925,11 +922,7 @@ struct ThreadRowView: View, Equatable {
       }
       if let pr = thread.pullRequest {
         HStack(spacing: 2) {
-          if pr.icon == "arrow.triangle.pull" {
-            LucideGlyph(kind: .pullRequest).icon(size: Zoom.px(12))
-          } else {
-            Image(systemName: pr.icon).font(.scaled(10))
-          }
+          Image(systemName: pr.icon).font(.scaled(10))
           Text(pr.text).font(Theme.Text.xs).monospacedDigit()
         }
         .foregroundStyle(pr.color)

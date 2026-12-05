@@ -18,7 +18,7 @@ struct SidebarTitleBar: View {
 
   var body: some View {
     HStack(spacing: Zoom.px(12)) {
-      SidebarToggleButton(open: true, action: toggle)
+      SidebarToggleButton(action: toggle)
       SidebarBrand()
       Spacer(minLength: 0)
     }
@@ -33,15 +33,12 @@ struct SidebarTitleBar: View {
   }
 }
 
-/// `SidebarTrigger`: PanelLeftClose while the sidebar is open, PanelLeft once it is hidden.
+/// `SidebarTrigger`, with the system sidebar symbol.
 struct SidebarToggleButton: View {
-  let open: Bool
   let action: () -> Void
 
   var body: some View {
-    SidebarIconButton(
-      icon: "", label: "Toggle main sidebar", size: 28, glyph: open ? .panelLeftClose : .panelLeft,
-      action: action)
+    SidebarIconButton(icon: "sidebar.left", label: "Toggle main sidebar", size: 28, action: action)
   }
 }
 
