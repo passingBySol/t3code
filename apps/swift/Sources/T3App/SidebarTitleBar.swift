@@ -2,18 +2,9 @@ import SwiftUI
 
 /// SidebarChrome.tsx `SidebarChromeHeader` plus the fixed `SidebarTrigger`
 /// from AppSidebarLayout.tsx: the toggle and the "T3 Code" wordmark in the
-/// traffic-light row. It is drawn under the window toolbar, which is
-/// transparent and passes clicks through to it, so the sidebar fill runs to
-/// the top of the window as in Electron's `hiddenInset` window.
+/// traffic-light row, so the sidebar fill runs to the top of the window as in
+/// Electron's `hiddenInset` window.
 struct SidebarTitleBar: View {
-  /// The unified toolbar's height, which is also the web's `--workspace-topbar-height`.
-  static let height: CGFloat = 52
-  /// Where the system puts the toggle once the sidebar is hidden (a
-  /// `.navigation` toolbar item), so it does not move when toggled. It keeps
-  /// the web's 21px gap after the traffic lights, which sit 9pt further right
-  /// here than Electron's `trafficLightPosition`.
-  static let toggleInset: CGFloat = 100
-
   let toggle: () -> Void
 
   var body: some View {
@@ -22,15 +13,13 @@ struct SidebarTitleBar: View {
       Spacer(minLength: 0)
       SidebarToggleButton(open: true, action: toggle)
     }
-    .padding(.leading, Self.toggleInset)
+    .padding(.leading, TitleBar.toggleInset)
     .padding(.trailing, Zoom.px(10))
-    .frame(height: Self.height)
-    .background(Theme.sidebar)
-    // The toolbar no longer drags the window where this row takes the clicks.
-    .gesture(WindowDragGesture())
-    .allowsWindowActivationEvents(true)
-    // Up into the toolbar, without pushing the sidebar's content down.
-    .padding(.top, -Self.height)
+    .frame(height: TitleBar.height)
+    .background {
+      Theme.sidebar
+      WindowDragArea()
+    }
   }
 }
 

@@ -235,50 +235,41 @@ struct ThreadView: View {
     }
     .background(Theme.background)
     .navigationTitle(model.deleted ? "Deleted thread" : model.title)
-    .toolbar(removing: .title)
-    .opaqueTitleBar(Theme.background)
     .modifier(PreviewHost(threadId: model.threadId, shown: $showingPreview))
     .shortcutHandlers(handlers)
-    .toolbar {
-      ToolbarItem(placement: .navigation) {
-        HStack(spacing: Zoom.px(10)) {
-          if !context.projectTitle.isEmpty {
-            Text(context.projectTitle).foregroundStyle(Theme.mutedForeground)
-            Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
-          }
-          if model.extras.isSubagent, let parent = model.parentThreadId {
-            Button(context.threadTitle(parent) ?? "Parent thread") { openThread(parent) }
-              .buttonStyle(.plain).foregroundStyle(Theme.mutedForeground)
-              .accessibilityLabel("Open parent thread: \(context.threadTitle(parent) ?? "Parent thread")")
-            Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
-          }
-          Text(model.deleted ? "Deleted thread" : model.title).fontWeight(.medium).foregroundStyle(Theme.foreground)
+    .workspaceHeader {
+      HStack(spacing: Zoom.px(10)) {
+        if !context.projectTitle.isEmpty {
+          Text(context.projectTitle).foregroundStyle(Theme.mutedForeground)
+          Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
         }
-        .font(.scaled(14))
-        .lineLimit(1)
-        .padding(.horizontal, Zoom.px(8))
-      }
-      .sharedBackgroundHidden()
-      ToolbarSpacerIfAvailable()
-      ToolbarItem(placement: .primaryAction) {
-        HStack(spacing: Zoom.px(4)) {
-          PanelToggle(icon: "sidebar.right", on: detailsInline ? showingDetails : showingDetailsPopover) {
-            if detailsInline { showingDetails.toggle() } else { showingDetailsPopover.toggle() }
-          }
-          .help("Toggle thread details")
-          .accessibilityLabel("Thread details")
-          .popover(isPresented: $showingDetailsPopover, arrowEdge: .bottom) { detailsPanel }
-          PanelToggle(icon: "rectangle.bottomthird.inset.filled", on: shell != nil) {
-            shell = shell == nil ? terminal() : nil
-          }
-          .help("Toggle terminal drawer (\(Shortcuts.shared.label("terminal.toggle") ?? ""))")
-          .accessibilityLabel("Terminal")
-          PanelToggle(icon: "rectangle.righthalf.inset.filled", on: showingPreview) { showingPreview.toggle() }
-            .help("Toggle browser panel (\(Shortcuts.shared.label("preview.toggle") ?? ""))")
-            .accessibilityLabel("Browser")
+        if model.extras.isSubagent, let parent = model.parentThreadId {
+          Button(context.threadTitle(parent) ?? "Parent thread") { openThread(parent) }
+            .buttonStyle(.plain).foregroundStyle(Theme.mutedForeground)
+            .accessibilityLabel("Open parent thread: \(context.threadTitle(parent) ?? "Parent thread")")
+          Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
         }
+        Text(model.deleted ? "Deleted thread" : model.title).fontWeight(.medium).foregroundStyle(Theme.foreground)
       }
-      .sharedBackgroundHidden()
+      .font(.scaled(14))
+      .lineLimit(1)
+    } trailing: {
+      HStack(spacing: Zoom.px(4)) {
+        PanelToggle(icon: "sidebar.right", on: detailsInline ? showingDetails : showingDetailsPopover) {
+          if detailsInline { showingDetails.toggle() } else { showingDetailsPopover.toggle() }
+        }
+        .help("Toggle thread details")
+        .accessibilityLabel("Thread details")
+        .popover(isPresented: $showingDetailsPopover, arrowEdge: .bottom) { detailsPanel }
+        PanelToggle(icon: "rectangle.bottomthird.inset.filled", on: shell != nil) {
+          shell = shell == nil ? terminal() : nil
+        }
+        .help("Toggle terminal drawer (\(Shortcuts.shared.label("terminal.toggle") ?? ""))")
+        .accessibilityLabel("Terminal")
+        PanelToggle(icon: "rectangle.righthalf.inset.filled", on: showingPreview) { showingPreview.toggle() }
+          .help("Toggle browser panel (\(Shortcuts.shared.label("preview.toggle") ?? ""))")
+          .accessibilityLabel("Browser")
+      }
     }
     .onChange(of: model.checkpoints.count) {
       // `T3_OPEN_DIFF=latest` opens the newest checkpoint's diff, for screenshots.
@@ -566,33 +557,6 @@ struct ThreadView: View {
     } else {
       RowView(row: row)
     }
-  }
-}
-
-/// The web header has no glass capsules around its breadcrumb and toggles.
-extension ToolbarContent {
-  @ToolbarContentBuilder func sharedBackgroundHidden() -> some ToolbarContent {
-    if #available(macOS 26.0, *) { self.sharedBackgroundVisibility(.hidden) } else { self }
-  }
-}
-
-extension View {
-  /// The web header is opaque, but a `toolbarBackground` would also cover the
-  /// sidebar's part of the toolbar, where the sidebar fill must show. So the
-  /// toolbar stays transparent and this column paints the strip under it,
-  /// over any content scrolled up there.
-  func opaqueTitleBar(_ color: Color) -> some View {
-    toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-      .overlay(alignment: .top) {
-        color.frame(height: 0).ignoresSafeArea(edges: .top).allowsHitTesting(false)
-      }
-  }
-}
-
-/// Pushes the panel toggles to the trailing edge once the title is removed.
-struct ToolbarSpacerIfAvailable: ToolbarContent {
-  var body: some ToolbarContent {
-    if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
   }
 }
 

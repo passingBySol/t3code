@@ -207,19 +207,14 @@ struct SettingsDetail: View {
     }
     .background(Theme.background)
     .navigationTitle("Settings")
-    .toolbar(removing: .title)
-    .opaqueTitleBar(Theme.background)
-    .toolbar {
-      ToolbarItem(placement: .navigation) {
-        HStack(spacing: 10) {
-          Text("Settings").foregroundStyle(Theme.mutedForeground)
-          Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
-          Text(page.title).fontWeight(.medium).foregroundStyle(Theme.foreground)
-        }
-        .font(.system(size: 14))
-        .padding(.horizontal, 8)
+    .workspaceHeader {
+      HStack(spacing: Zoom.px(10)) {
+        Text("Settings").foregroundStyle(Theme.mutedForeground)
+        Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
+        Text(page.title).fontWeight(.medium).foregroundStyle(Theme.foreground)
       }
-      .sharedBackgroundHidden()
+      .font(.scaled(14))
+      .lineLimit(1)
     }
   }
 

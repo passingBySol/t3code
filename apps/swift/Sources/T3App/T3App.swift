@@ -44,6 +44,7 @@ struct T3App: App {
         .frame(minWidth: 820, minHeight: 520)
     }
     .defaultSize(width: 1100, height: 780)
+    .windowStyle(.hiddenTitleBar)
     .commands {
       CommandGroup(replacing: .appSettings) {
         Button("Settings…") { NotificationCenter.default.post(name: .showSettings, object: nil) }
@@ -211,19 +212,23 @@ struct RootView: View {
           }
         }
         .safeAreaInset(edge: .top, spacing: 0) { SidebarTitleBar(toggle: toggleSidebar) }
+        .ignoresSafeArea(.container, edges: .top)
         .toolbar(removing: .sidebarToggle)
       } detail: {
         detail(model: model, settingsModel: settingsModel)
-          // The window title would repeat the sidebar's "T3 Code" mark on empty and draft panes.
-          .toolbar(removing: .title)
-          .toolbar {
-            // The web keeps the toggle where it was once the sidebar is hidden.
-            if columns == .detailOnly {
-              ToolbarItem(placement: .navigation) { SidebarToggleButton(open: false, action: toggleSidebar) }
-                .sharedBackgroundHidden()
-            }
-          }
+          .environment(\.headerLeadingInset, columns == .detailOnly ? TitleBar.contentInsetBesideToggle : nil)
+          .ignoresSafeArea(.container, edges: .top)
       }
+      // The web keeps the toggle where it was once the sidebar is hidden.
+      .overlay(alignment: .topLeading) {
+        if columns == .detailOnly {
+          SidebarToggleButton(open: false, action: toggleSidebar)
+            .frame(height: TitleBar.height)
+            .padding(.leading, TitleBar.toggleInset)
+            .ignoresSafeArea(.container, edges: .top)
+        }
+      }
+      .background(TrafficLights(height: TitleBar.height))
       .environment(\.rpcConnection, model.viewConnection)
       .environment(\.environmentConnected, model.phase == .live)
       .shortcutHandlers(handlers(model))
@@ -291,10 +296,12 @@ struct RootView: View {
       ).id(model.key + thread.threadId)
     } else if let projectId = model.draftProjectId {
       DraftView(model: model, projectId: projectId, serverLabel: state.environments.count > 1 ? state.label(model) : nil)
+        .workspaceHeader {}
     } else {
       ContentUnavailableView(
         "No thread selected", systemImage: "bubble.left.and.text.bubble.right",
         description: Text("Pick a thread, or press ⌘N to start one."))
+        .workspaceHeader {}
     }
   }
 }
