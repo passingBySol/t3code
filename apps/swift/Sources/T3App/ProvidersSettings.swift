@@ -1025,51 +1025,38 @@ struct ProviderModelsSection: View {
   private func save(_ payload: JSON) { Task { await model.updateSettings(payload) } }
 }
 
-/// `Button size="icon-xs" variant="ghost-muted"`.
+/// An icon-only borderless button, for row-level actions.
 struct SettingsIconButton: View {
   let icon: String
   let label: String
   var destructive = false
   let action: () -> Void
-  @State private var hovered = false
 
   var body: some View {
-    Button(action: action) {
-      Image(systemName: icon).font(.system(size: 11, weight: .medium))
-        .foregroundStyle(hovered ? (destructive ? Theme.error : Theme.foreground) : Theme.mutedForeground)
-        .frame(width: 24, height: 24)
-        .background(hovered ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .onHover { hovered = $0 }
-    .help(label)
-    .accessibilityLabel(label)
+    Button(label, systemImage: icon, role: destructive ? .destructive : nil, action: action)
+      .labelStyle(.iconOnly)
+      .buttonStyle(.borderless)
+      .foregroundStyle(.secondary)
+      .frame(minWidth: 24, minHeight: 24)
+      .help(label)
   }
 }
 
-/// `Button size="xs" variant="ghost-muted"` with text.
+/// A small bordered button with an optional symbol.
 struct SettingsGhostButton<Label: View>: View {
   var icon: String?
   let action: () -> Void
   @ViewBuilder let label: Label
-  @State private var hovered = false
 
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 6) {
-        if let icon { Image(systemName: icon).font(.system(size: 11, weight: .medium)) }
+      HStack(spacing: 4) {
+        if let icon { Image(systemName: icon) }
         label
       }
-      .font(Theme.Text.xs)
-      .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground)
-      .padding(.horizontal, 8)
-      .frame(height: 24)
-      .background(hovered ? Theme.accent : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
-      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .onHover { hovered = $0 }
+    .buttonStyle(.bordered)
+    .controlSize(.small)
   }
 }
 
@@ -1112,7 +1099,7 @@ private struct FoldedSection<Content: View>: View {
     if open {
       SettingsSection(title) { toggle } content: { content }
     } else {
-      HStack { Text(title).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.7)); Spacer(); toggle }
+      HStack { Text(title).font(.ui(.headline)).foregroundStyle(Theme.foreground); Spacer(); toggle }
         .frame(minHeight: 28).padding(.horizontal, 16)
     }
   }

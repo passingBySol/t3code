@@ -124,18 +124,25 @@ struct SettingsSidebar: View {
       .frame(height: 32)
       .background(hovered ? Theme.sidebarRowHover : .clear, in: RoundedRectangle(cornerRadius: Theme.radiusSmall))
       .onHover { hovered = $0 }
-      ScrollView {
-        VStack(spacing: 1) {
-          if pages.isEmpty {
-            Text("No settings found").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground).padding(.vertical, 24)
-          }
-          ForEach(pages) { item in
-            SettingsNavRow(item: item, selected: item == page) { open(item) }
-          }
+      // A native sidebar list: accent selection, arrow-key navigation and focus ring.
+      List(selection: Binding(get: { page }, set: { if let item = $0 { open(item) } })) {
+        ForEach(pages) { item in
+          Label(item.title, systemImage: item.icon).tag(item)
         }
       }
-      .scrollIndicators(.never)
-      SettingsNavRow(title: "Back", icon: "arrow.left", selected: false) { page = nil }
+      .listStyle(.sidebar)
+      .scrollContentBackground(.hidden)
+      .font(Theme.Text.sm)
+      .overlay {
+        if pages.isEmpty {
+          Text("No settings found").font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
+        }
+      }
+      Button("Back", systemImage: "chevron.backward") { page = nil }
+        .buttonStyle(.borderless)
+        .foregroundStyle(Theme.mutedForeground)
+        .padding(.horizontal, 8)
+        .frame(height: 30)
     }
     .padding(8)
     .background(Theme.sidebar.ignoresSafeArea())
@@ -164,47 +171,6 @@ struct SettingsSidebar: View {
       searching = true
       return nil
     }
-  }
-}
-
-private struct SettingsNavRow: View {
-  let title: String
-  let icon: String
-  let selected: Bool
-  let action: () -> Void
-  @State private var hovered = false
-
-  init(item: SettingsPage, selected: Bool, action: @escaping () -> Void) {
-    self.init(title: item.title, icon: item.icon, selected: selected, action: action)
-  }
-
-  init(title: String, icon: String, selected: Bool, action: @escaping () -> Void) {
-    self.title = title
-    self.icon = icon
-    self.selected = selected
-    self.action = action
-  }
-
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 8) {
-        Image(systemName: icon).font(.system(size: 12)).frame(width: 16)
-          .foregroundStyle(selected || hovered ? Theme.foreground : Theme.mutedForeground.opacity(0.6))
-        Text(title).font(.system(size: 13, weight: selected ? .medium : .regular))
-          .foregroundStyle(selected || hovered ? Theme.foreground : Theme.mutedForeground)
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, 8)
-      .frame(height: 30)
-      .background(
-        selected ? Theme.sidebarRowSelected : hovered ? Theme.sidebarRowHover : .clear,
-        in: RoundedRectangle(cornerRadius: Theme.radiusSmall)
-      )
-      .shadow(color: .black.opacity(selected ? 0.05 : 0), radius: 1, y: 0.5)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .onHover { hovered = $0 }
   }
 }
 
@@ -374,7 +340,7 @@ struct SettingsSection<Header: View, Content: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
-        Text(title).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.7))
+        Text(title).font(.ui(.headline)).foregroundStyle(Theme.foreground)
         Spacer(minLength: 0)
         header
       }
@@ -445,9 +411,9 @@ struct SettingsRow<Status: View, Control: View>: View {
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 32))
     layout {
       VStack(alignment: .leading, spacing: 4) {
-        Text(title).font(Theme.Text.sm.weight(.medium)).foregroundStyle(Theme.foreground)
+        Text(title).font(Theme.Text.sm).foregroundStyle(Theme.foreground)
         if let description {
-          Text(description).font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground.opacity(0.8))
+          Text(description).font(.ui(.subheadline)).foregroundStyle(Theme.mutedForeground)
             .fixedSize(horizontal: false, vertical: true)
         }
         status.font(Theme.Text.xs).foregroundStyle(Theme.mutedForeground)
@@ -492,7 +458,7 @@ struct SettingsToggleRow: View {
 struct SettingsSwitch: View {
   @Binding var isOn: Bool
 
-  var body: some View { Toggle("", isOn: $isOn).toggleStyle(.switch).labelsHidden().controlSize(.small).tint(Theme.primary) }
+  var body: some View { Toggle("", isOn: $isOn).toggleStyle(.switch).labelsHidden().controlSize(.small) }
 }
 
 extension View {
@@ -525,21 +491,15 @@ struct SettingsTextField: View {
           .lineLimit(multiline ? 2...6 : 1...1)
       }
     }
-    .textFieldStyle(.plain)
+    .textFieldStyle(.roundedBorder)
     .font(mono ? Theme.Text.mono : Theme.Text.sm)
     .focused($focused)
     .onSubmit(save)
     .onChange(of: focused) { _, now in if !now { save() } }
     // Leaving the page or closing the window keeps the edit, as blurring does.
     .onDisappear(perform: save)
-    .padding(.horizontal, 10)
-    .padding(.vertical, 6)
     .frame(width: width)
     .frame(maxWidth: width == nil ? .infinity : nil)
-    .background(Theme.background, in: RoundedRectangle(cornerRadius: 8))
-    .overlay {
-      RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Theme.primary.opacity(0.6) : Theme.input, lineWidth: 1)
-    }
   }
 
   private func save() {
