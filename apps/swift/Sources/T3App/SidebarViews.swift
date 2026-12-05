@@ -266,7 +266,14 @@ struct SidebarView: View {
       isPresented: Binding(get: { removingServer != nil }, set: { if !$0 { removingServer = nil } })
     ) {
       if let server = removingServer {
-        Button("Remove", role: .destructive) { state.remove(server) }
+        Button("Remove", role: .destructive) {
+          // Removing swaps the detail view's toolbar; doing that while the
+          // dialog's sheet is still dismissing raised an AppKit exception.
+          Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            state.remove(server)
+          }
+        }
       }
     } message: {
       Text("This forgets its pairing, credentials, and cached threads here.")
