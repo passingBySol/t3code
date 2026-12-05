@@ -59,6 +59,22 @@ struct Keybinding: Identifiable, Equatable {
   }
 
   static func from(_ config: JSON) -> [Keybinding] { (config["keybindings"]?.array ?? []).compactMap(Keybinding.init) }
+
+  private var defaults: [(key: String, command: String, when: String?)] {
+    Keybindings.defaultSource.filter { $0.command == command }
+  }
+
+  /// KeybindingsSettings.logic.ts `sourceForBinding`: not one of the defaults as is.
+  var isCustom: Bool {
+    !defaults.contains { KeybindingRule(key: $0.key, command: $0.command, when: $0.when) == rule }
+  }
+
+  /// `defaultBindingForBinding`: the default with this `when`, else the command's first.
+  var defaultBinding: (key: String, when: String?)? {
+    let ownWhen = rule?.when
+    let match = defaults.first { $0.when.flatMap(WhenNode.init(parsing:)) == ownWhen } ?? defaults.first
+    return match.map { ($0.key, $0.when) }
+  }
 }
 
 /// Settings → Keybindings: every binding, re-recordable and removable.
@@ -73,12 +89,20 @@ struct KeybindingsSettingsView: View {
         Text("Press the new shortcut for \(recording.command)… (Esc cancels)").font(Theme.Text.xs).foregroundStyle(Theme.warning)
       }
     } content: {
-      ForEach(model.keybindings) { binding in
+      ForEach(Self.inDefaultOrder(model.keybindings)) { binding in
         SettingsRow(binding.command, description: binding.when.map { "When \($0)" }) {
+          if binding.isCustom {
+            Text("Custom").font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground)
+          }
           Text(binding.label).font(Theme.Text.mono)
             .padding(.horizontal, 6).frame(height: 20)
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.border))
           SettingsIconButton(icon: "record.circle", label: "Change shortcut") { recording = binding }
+          if binding.isCustom, let fallback = binding.defaultBinding {
+            SettingsIconButton(icon: "arrow.uturn.backward", label: "Reset to default") {
+              Task { await change(binding, to: fallback.key, when: fallback.when) }
+            }
+          }
           SettingsIconButton(icon: "trash", label: "Remove", destructive: true) { Task { await remove(binding) } }
         }
       }
@@ -86,19 +110,19 @@ struct KeybindingsSettingsView: View {
     .background(KeyRecorder(active: recording != nil) { value in
       guard let binding = recording else { return }
       recording = nil
-      if let value { Task { await change(binding, to: value) } }
+      if let value { Task { await change(binding, to: value, when: binding.when) } }
     })
     if let error { Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).padding(.horizontal, 16) }
   }
 
-  private func change(_ binding: Keybinding, to value: String) async {
+  private func change(_ binding: Keybinding, to value: String, when: String?) async {
     guard let connection = model.viewConnection else { return }
     do {
       _ = try await connection.call(
         "server.upsertKeybinding",
         payload: .object(
           ([
-            "key": .string(value), "command": .string(binding.command), "when": binding.when.map(JSON.string) ?? .null,
+            "key": .string(value), "command": .string(binding.command), "when": when.map(JSON.string) ?? .null,
             "replace": Self.target(binding),
           ] as [String: JSON]).filter { $0.value != .null }))
       error = nil
@@ -106,6 +130,16 @@ struct KeybindingsSettingsView: View {
     } catch {
       self.error = "\(error)"
     }
+  }
+
+  /// The server appends a rebound rule; keep it where its command's default sits.
+  static func inDefaultOrder(_ bindings: [Keybinding]) -> [Keybinding] {
+    let commands = Keybindings.defaultSource.map(\.command)
+    let rank = Dictionary(commands.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    return bindings.enumerated().sorted {
+      let (left, right) = (rank[$0.element.command] ?? Int.max, rank[$1.element.command] ?? Int.max)
+      return left != right ? left < right : $0.offset < $1.offset
+    }.map(\.element)
   }
 
   static func target(_ binding: Keybinding) -> JSON {

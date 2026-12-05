@@ -338,8 +338,10 @@ enum Debug {
         target.mouseMoved(with: event)
       }
     } else if kind == "menu" {
-      // `menu:View` logs the menu's items with their key equivalents.
-      for item in NSApp.mainMenu?.items.first(where: { $0.title == value })?.submenu?.items ?? [] where !item.isSeparatorItem {
+      // `menu:View` logs the menu's items with their key equivalents, as opening it shows them.
+      let menu = NSApp.mainMenu?.items.first(where: { $0.title == value })?.submenu
+      if let menu { menu.delegate?.menuNeedsUpdate?(menu) }
+      for item in menu?.items ?? [] where !item.isSeparatorItem {
         let flags = item.keyEquivalentModifierMask
         let mods = (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "")
         trace("menu item \(item.title) \(item.keyEquivalent.isEmpty ? "" : mods + item.keyEquivalent.uppercased())")
