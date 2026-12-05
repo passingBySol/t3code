@@ -38,16 +38,24 @@ struct SshConnectSection: View {
       HStack {
         TextField("User (optional)", text: $username).textFieldStyle(.roundedBorder)
         TextField("Port", text: $port).textFieldStyle(.roundedBorder).frame(width: 70)
-        TextField("t3 version", text: $version).textFieldStyle(.roundedBorder).frame(width: 110)
-          .help("The t3 release to run on the host when none is running there.")
+        // Empty runs the connected server's release, which the placeholder shows.
+        TextField(defaultVersion.isEmpty ? "t3 version" : "t3 \(defaultVersion)", text: $version)
+          .textFieldStyle(.roundedBorder).frame(width: 110)
+          .help(
+            "The t3 release to run on the host when none is running there"
+              + (defaultVersion.isEmpty ? "." : ". Empty uses \(defaultVersion), the connected server's."))
       }
       HStack {
-        Button("Connect over SSH", action: connect).disabled(host.isEmpty || version.isEmpty || connecting)
+        Button("Connect over SSH", action: connect).disabled(host.isEmpty || releaseVersion.isEmpty || connecting)
         if connecting { ProgressView().controlSize(.small) }
       }
       if let error { Text(error).foregroundStyle(.red).textSelection(.enabled).font(.callout) }
     }
-    .onAppear { if version.isEmpty { version = defaultVersion } }
+  }
+
+  private var releaseVersion: String {
+    let typed = version.trimmingCharacters(in: .whitespaces)
+    return typed.isEmpty ? defaultVersion : typed
   }
 
   private func connect() {
@@ -57,7 +65,7 @@ struct SshConnectSection: View {
       defer { connecting = false }
       do {
         let link = try await SshEnvironments.shared.connect(
-          alias: host, username: username.isEmpty ? nil : username, port: Int(port), version: version)
+          alias: host, username: username.isEmpty ? nil : username, port: Int(port), version: releaseVersion)
         await state.pair(link)
         if let message = state.pairingError { error = message } else { done?() }
       } catch {
