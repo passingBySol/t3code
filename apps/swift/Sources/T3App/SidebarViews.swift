@@ -504,6 +504,8 @@ struct SidebarView: View {
       case .ended: hoverCard.leave(thread.id)
       }
     }
+    // A row that moves shelves or scrolls out of the lazy stack never reports `.ended`.
+    .onDisappear { hoverCard.leave(thread.id) }
     .id(thread.id)
     .overlay(alignment: .top) {
       if dropTarget == thread.id { Rectangle().fill(Theme.primary).frame(height: 2) }

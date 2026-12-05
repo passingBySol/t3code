@@ -108,8 +108,9 @@ struct ThreadHoverCardView: View {
 /// overhang the sidebar column. It opens once the pointer rests on a row for
 /// 50ms (the web waits 150ms; the user asked for less), closes as soon as the
 /// pointer leaves, and, like the web tooltip group's 400ms `timeout`, opens
-/// at once on the next row while one was just showing. Scrolling or pressing
-/// closes it until the pointer moves on to another row.
+/// at once on the next row while one was just showing. Scrolling, pressing,
+/// a menu, a sheet or the window losing focus closes it until the pointer
+/// moves on to another row.
 @MainActor final class ThreadHoverCard {
   private static let restDelay = Duration.milliseconds(50)
   private static let instantWindow = Duration.milliseconds(400)
@@ -125,12 +126,15 @@ struct ThreadHoverCardView: View {
   private var frozenAt: NSPoint?
   private var frozenRow: String?
   private var monitor: Any?
+  private var observers: [NSObjectProtocol] = []
   /// The rows' width, which the card's leading edge sits beyond.
   var rowWidth: CGFloat = 0
 
   /// The pointer is at `location` (row-local, from the top left) on `row`.
   func hover(_ row: String, at location: CGPoint, info: @escaping () -> ThreadHoverCardInfo?) {
     installMonitor()
+    // Rows under a sheet, a dialog or another app still report hover.
+    guard let key = NSApp.keyWindow, key.attachedSheet == nil, key.sheetParent == nil else { return }
     let pointer = NSEvent.mouseLocation
     if NSEvent.pressedMouseButtons != 0 { return }
     if row == frozenRow || pointer == frozenAt { return }
@@ -185,6 +189,8 @@ struct ThreadHoverCardView: View {
     hide()
     if let monitor { NSEvent.removeMonitor(monitor) }
     monitor = nil
+    observers.forEach(NotificationCenter.default.removeObserver)
+    observers = []
   }
 
   private func show(_ row: String, info: ThreadHoverCardInfo, leading: CGFloat, top: CGFloat, in window: NSWindow?) {
@@ -224,16 +230,26 @@ struct ThreadHoverCardView: View {
     monitor = NSEvent.addLocalMonitorForEvents(
       matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .otherMouseDown]
     ) { [weak self] event in
-      guard let self else { return event }
-      self.frozenAt = NSEvent.mouseLocation
-      if let row = self.hovered ?? self.shown {
-        self.frozenRow = row
-        self.hide()
-        // The next card waits for the pointer to rest, not the instant window.
-        self.closedAt = nil
-      }
+      self?.dismiss()
       return event
     }
+    // A menu, sheet or dialog covers the row without the row seeing the pointer leave.
+    let names = [NSMenu.didBeginTrackingNotification, NSWindow.willBeginSheetNotification, NSWindow.didResignKeyNotification]
+    observers = names.map { name in
+      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.dismiss() }
+      }
+    }
+  }
+
+  /// Closes the card until the pointer moves on to another row.
+  private func dismiss() {
+    frozenAt = NSEvent.mouseLocation
+    guard let row = hovered ?? shown else { return }
+    frozenRow = row
+    hide()
+    // The next card waits for the pointer to rest, not the instant window.
+    closedAt = nil
   }
 }
 
