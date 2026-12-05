@@ -8,6 +8,12 @@ struct MarkdownCodeBlock: View {
   let language: String
   let code: String
   @State private var copied = false
+  @Environment(\.findMark) private var findMark
+
+  private var highlighted: AttributedString {
+    let value = MarkdownCache.code(code, language: language)
+    return findMark?.highlighting(value) ?? value
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -30,7 +36,7 @@ struct MarkdownCodeBlock: View {
       .padding(.top, Zoom.px(4))
       .textSelection(.disabled)
 
-      Text(MarkdownCache.code(code, language: language))
+      Text(highlighted)
         .font(Theme.Text.mono)
         .lineSpacing(Zoom.px(3))
         .foregroundStyle(Theme.foreground)

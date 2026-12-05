@@ -185,16 +185,17 @@ struct FindMark: Hashable {
 
   /// `text` with every case-insensitive occurrence of `query` tinted, as the
   /// web's find highlights do.
-  func highlighting(_ text: String) -> AttributedString {
-    var attributed = AttributedString(text)
+  func highlighting(_ text: String) -> AttributedString { highlighting(AttributedString(text)) }
+
+  /// Keeps the text's own styling (Markdown links, code colors) under the marks.
+  func highlighting(_ text: AttributedString) -> AttributedString {
+    var attributed = text
     guard !query.isEmpty else { return attributed }
-    var searchStart = text.startIndex
-    while let range = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive], range: searchStart..<text.endIndex) {
-      if let lower = AttributedString.Index(range.lowerBound, within: attributed),
-        let upper = AttributedString.Index(range.upperBound, within: attributed)
-      {
-        attributed[lower..<upper].backgroundColor = Color.orange.opacity(active ? 0.55 : 0.3)
-      }
+    var searchStart = attributed.startIndex
+    while searchStart < attributed.endIndex,
+      let range = attributed[searchStart...].range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+    {
+      attributed[range].backgroundColor = Color.orange.opacity(active ? 0.55 : 0.3)
       searchStart = range.upperBound
     }
     return attributed
@@ -214,7 +215,7 @@ extension EnvironmentValues {
 
 extension View {
   /// A soft tint behind a row with find matches, stronger on the active one,
-  /// for rows whose text renders elsewhere (Markdown).
+  /// for rows that do not mark the matching words themselves.
   func findTint(_ mark: FindMark?) -> some View {
     background {
       if let mark {

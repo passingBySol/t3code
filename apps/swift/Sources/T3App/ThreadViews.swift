@@ -90,7 +90,7 @@ struct ThreadView: View {
         entries.append(.init(id: row.id, version: Self.hash(size, selectable, hovered, mark), sizeVersion: size) {
           AnyView(
             rowView(row, hovered: hovered)
-              .findTint(row.kind == .user ? nil : mark)
+              .findTint([.user, .assistant, .plan].contains(row.kind) ? nil : mark)
               .environment(\.findMark, mark)
               .environment(\.transcriptSelectable, selectable)
               .onHover { inside in

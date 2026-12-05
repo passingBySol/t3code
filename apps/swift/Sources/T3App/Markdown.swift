@@ -62,18 +62,19 @@ import T3Core
 struct MarkdownView: View {
   let text: String
   var font = Font.scaled(14)
+  @Environment(\.findMark) private var findMark
 
   var body: some View {
     VStack(alignment: .leading, spacing: Zoom.px(10)) {
       ForEach(Array(MarkdownCache.blocks(text).enumerated()), id: \.offset) { _, block in
         switch block {
         case .heading(let level, let text):
-          Text(Self.inline(text))
+          Text(inline(text))
             .font(.scaled(level == 1 ? 20 : level == 2 ? 18 : level == 3 ? 16 : 14, weight: .semibold))
             .foregroundStyle(level == 6 ? Theme.mutedForeground : Theme.foreground)
             .padding(.top, Zoom.px(6))
         case .paragraph(let text):
-          Text(Self.inline(text))
+          Text(inline(text))
         case .listItem(let marker, let indent, let text):
           HStack(alignment: .firstTextBaseline, spacing: 0) {
             Group {
@@ -86,11 +87,11 @@ struct MarkdownView: View {
               }
             }
             .frame(width: Zoom.px(20), alignment: .leading)
-            Text(Self.inline(text))
+            Text(inline(text))
           }
           .padding(.leading, CGFloat(indent) * 20)
         case .quote(let text):
-          Text(Self.inline(text)).foregroundStyle(Theme.mutedForeground)
+          Text(inline(text)).foregroundStyle(Theme.mutedForeground)
             .padding(.leading, Zoom.px(12))
             .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 2) }
         case .code(let language, let text):
@@ -108,7 +109,12 @@ struct MarkdownView: View {
     .selectableInTranscript()
   }
 
-  static func inline(_ text: String) -> AttributedString { MarkdownCache.inline(text) }
+  private func inline(_ text: String) -> AttributedString { Self.inline(text, marking: findMark) }
+
+  static func inline(_ text: String, marking mark: FindMark? = nil) -> AttributedString {
+    let value = MarkdownCache.inline(text)
+    return mark?.highlighting(value) ?? value
+  }
 }
 
 

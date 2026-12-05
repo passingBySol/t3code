@@ -6,6 +6,7 @@ import T3Core
 /// one scrolls sideways at its natural width.
 struct MarkdownTableView: View {
   let table: MarkdownBlock.Table
+  @Environment(\.findMark) private var findMark
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
@@ -19,7 +20,7 @@ struct MarkdownTableView: View {
   private func grid(fill: Bool) -> some View {
     TableLayout(columns: table.header.count, fill: fill) {
       ForEach(table.header.indices, id: \.self) { column in
-        cell(Text(MarkdownCache.inline(table.header[column])).fixedSize(), column: column)
+        cell(Text(MarkdownView.inline(table.header[column], marking: findMark)).fixedSize(), column: column)
           .fontWeight(.semibold)
           .foregroundStyle(Theme.foreground)
           .padding(.vertical, Zoom.px(9))
@@ -27,7 +28,7 @@ struct MarkdownTableView: View {
       }
       ForEach(table.rows.indices, id: \.self) { row in
         ForEach(table.header.indices, id: \.self) { column in
-          cell(Text(MarkdownCache.inline(table.rows[row][column])), column: column)
+          cell(Text(MarkdownView.inline(table.rows[row][column], marking: findMark)), column: column)
             .padding(.vertical, Zoom.px(7))
             .modifier(BottomRule())
         }
