@@ -18,11 +18,12 @@ struct SidebarTitleBar: View {
 
   var body: some View {
     HStack(spacing: Zoom.px(12)) {
-      SidebarToggleButton(action: toggle)
       SidebarBrand()
       Spacer(minLength: 0)
+      SidebarToggleButton(open: true, action: toggle)
     }
     .padding(.leading, Self.toggleInset)
+    .padding(.trailing, Zoom.px(10))
     .frame(height: Self.height)
     .background(Theme.sidebar)
     // The toolbar no longer drags the window where this row takes the clicks.
@@ -33,12 +34,14 @@ struct SidebarTitleBar: View {
   }
 }
 
-/// `SidebarTrigger`, with the system sidebar symbol.
+/// `SidebarTrigger`: PanelLeftClose while the sidebar is open, PanelLeft once it is hidden.
 struct SidebarToggleButton: View {
+  let open: Bool
   let action: () -> Void
 
   var body: some View {
-    SidebarIconButton(icon: "sidebar.left", label: "Toggle main sidebar", size: 28, action: action)
+    SidebarIconButton(
+      icon: "", label: "Toggle main sidebar", size: 28, glyph: open ? .panelLeftClose : .panelLeft, action: action)
   }
 }
 

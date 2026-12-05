@@ -214,10 +214,12 @@ struct RootView: View {
         .toolbar(removing: .sidebarToggle)
       } detail: {
         detail(model: model, settingsModel: settingsModel)
+          // The window title would repeat the sidebar's "T3 Code" mark on empty and draft panes.
+          .toolbar(removing: .title)
           .toolbar {
             // The web keeps the toggle where it was once the sidebar is hidden.
             if columns == .detailOnly {
-              ToolbarItem(placement: .navigation) { SidebarToggleButton(action: toggleSidebar) }
+              ToolbarItem(placement: .navigation) { SidebarToggleButton(open: false, action: toggleSidebar) }
                 .sharedBackgroundHidden()
             }
           }
