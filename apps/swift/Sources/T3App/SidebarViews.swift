@@ -745,7 +745,8 @@ struct SidebarFooter: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: Zoom.px(4)) {
-      if case .failed(let message) = model.phase {
+      // An open thread shows the drop in its reconnecting banner instead.
+      if case .failed(let message) = model.phase, model.thread == nil {
         Text(message).font(Theme.Text.xs).foregroundStyle(Theme.error)
       }
       HStack(spacing: 0) {

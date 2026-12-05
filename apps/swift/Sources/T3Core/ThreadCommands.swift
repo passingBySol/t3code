@@ -92,6 +92,14 @@ public enum ThreadCommands {
 
   public static func resumeQueue(threadId: String) -> [String: JSON] { command("queue.resume", threadId) }
 
+  /// ChatView.tsx `onResume`: a new turn that continues the stopped run.
+  public static func resume(threadId: String, runId: String) -> [String: JSON] {
+    command("message.dispatch", threadId, [
+      "createdBy": "user", "creationSource": "web", "messageId": id(), "text": "Continue where you left off.",
+      "attachments": [], "manualContinuationOfRunId": .string(runId), "dispatchMode": ["type": "start_immediately"],
+    ])
+  }
+
   public static func rollback(threadId: String, scopeId: String, checkpointId: String, restoreFiles: Bool)
     -> [String: JSON]
   {
@@ -198,6 +206,7 @@ public enum ThreadCommands {
       cancelQueued(threadId: t, runId: "run-2"), editQueued(threadId: t, runId: "run-2", text: "edit"),
       moveQueued(threadId: t, runId: "run-2", before: nil), moveQueued(threadId: t, runId: "run-2", before: "run-3"),
       promoteQueued(threadId: t, runId: "run-2", targetRunId: "run-1"), resumeQueue(threadId: t),
+      resume(threadId: t, runId: "run-1"),
       rollback(threadId: t, scopeId: "s1", checkpointId: "c1", restoreFiles: true),
       askSide(threadId: t, sideThreadId: nil, messageId: "m2", text: "why?"),
       askSide(threadId: t, sideThreadId: "m2", messageId: "m3", text: "and?"),

@@ -256,6 +256,10 @@ struct TranscriptTable: NSViewRepresentable {
       let next = layout.canvas.lane(width: scrollView.contentView.bounds.width)
       guard force || next != lane else { return }
       let widthChanged = next.width != lane.width
+      // A table built with its rows already loaded (back from Settings, say)
+      // measures them at a 1pt lane before it has a size; the first real width
+      // must re-measure every row at once, not wait like a live resize.
+      let firstLayout = lane.width <= 1 && next.width > 1
       let traceStart = CACurrentMediaTime()
       defer { if widthChanged || force { Debug.trace(String(format: "lane %.0f→%.0f relayout %.1fms stale %d", lane.width, next.width, (CACurrentMediaTime() - traceStart) * 1000, stale.count)) } }
       lane = next
@@ -264,9 +268,11 @@ struct TranscriptTable: NSViewRepresentable {
       // only rows within a screen of the viewport re-measure now.
       // A width that changes every frame (the sidebar sliding, a live window
       // resize) re-measures nothing until it settles; rows keep their heights.
-      let animating = widthChanged && !force
+      let animating = widthChanged && !force && !firstLayout
       if animating { lastWidthChange = CACurrentMediaTime() }
-      let near = animating ? NSRange(location: 0, length: 0) : table.rows(in: clip.bounds.insetBy(dx: 0, dy: -clip.bounds.height))
+      let near =
+        animating || firstLayout
+        ? NSRange(location: 0, length: 0) : table.rows(in: clip.bounds.insetBy(dx: 0, dy: -clip.bounds.height))
       var resized = IndexSet()
       for (index, entry) in entries.enumerated() {
         guard let cell = cells[entry.id] else { continue }

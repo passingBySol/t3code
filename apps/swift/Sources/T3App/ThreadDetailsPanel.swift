@@ -10,6 +10,10 @@ struct ThreadContext {
   var editors: [String] = []
   /// The thread's worktree, else the project folder.
   var cwd: String?
+  /// Why the environment is not live, while it reconnects.
+  var connectionIssue: String?
+  /// Another thread's title from the sidebar, for lineage labels.
+  var threadTitle: (String) -> String? = { _ in nil }
 }
 
 /// The web's thread details card (ThreadDetailsPanel.tsx): workspace, version
@@ -56,7 +60,8 @@ struct ThreadDetailsPanel: View {
         }
       }
       section(separated: true) {
-        DetailsRow(icon: "arrow.triangle.branch", title: thread.branch ?? git?.branch ?? "No branch") {
+        // The checkout's live branch, as the web's branch picker shows it.
+        DetailsRow(icon: "arrow.triangle.branch", title: git?.branch ?? thread.branch ?? "No branch") {
           showingGit = true
         }
         .popover(isPresented: $showingGit) {
@@ -89,7 +94,8 @@ struct ThreadDetailsPanel: View {
     .overlay { RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1) }
     .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
     // One model for the row, the totals and the popover, following git status while the panel is shown.
-    .task {
+    // The folder is known only once the thread loads, and a reconnect brings a new connection.
+    .task(id: GitKey(cwd: context.cwd, connection: ObjectIdentifier(thread.connection))) {
       git = sourceControl()
       await git?.run()
     }
@@ -105,6 +111,11 @@ struct ThreadDetailsPanel: View {
     }
   }
 
+  private struct GitKey: Equatable {
+    let cwd: String?
+    let connection: ObjectIdentifier
+  }
+
   private var editor: String? {
     context.editors.contains(preferredEditor) ? preferredEditor : context.editors.first { $0 != "file-manager" } ?? context.editors.first
   }
@@ -118,7 +129,7 @@ struct ThreadDetailsPanel: View {
         .font(.scaled(11, weight: .medium)).foregroundStyle(Theme.mutedForeground)
         .frame(minHeight: Zoom.px(32), alignment: .leading).padding(.horizontal, Zoom.px(6))
       if let parent = thread.parentThreadId {
-        DetailsRow(icon: "arrow.turn.left.up", title: "Parent thread") { openThread(parent) }
+        DetailsRow(icon: "arrow.turn.left.up", title: context.threadTitle(parent) ?? "Parent thread") { openThread(parent) }
       }
       ForEach(running) { agent in agentRow(agent) }
       if !previous.isEmpty {

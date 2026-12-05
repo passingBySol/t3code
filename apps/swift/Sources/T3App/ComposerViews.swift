@@ -50,7 +50,9 @@ struct ComposerView: View {
   }
 
   private var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-  private var canSend: Bool { hasText || !images.isEmpty }
+  /// False while the server is unreachable: typing goes on, sending waits.
+  var canSubmit = true
+  private var canSend: Bool { canSubmit && (hasText || !images.isEmpty) }
 
   private var handoff: PendingHandoff? {
     settings.flatMap { PendingHandoff(from: handoffFrom, to: $0.modelSelection, providers: providers) }

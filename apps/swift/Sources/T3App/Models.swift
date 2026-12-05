@@ -7,7 +7,7 @@ import T3Net
 /// One transcript row, flattened from a `visibleTurnItems` entry so SwiftUI
 /// diffs cheap value types instead of the whole JSON item.
 struct TranscriptRow: Identifiable, Equatable {
-  enum Kind: Equatable { case user, assistant, reasoning, tool, notice, error, subagent, plan, todo }
+  enum Kind: Equatable { case user, assistant, reasoning, tool, notice, error, subagent, plan, todo, divider }
   let id: String
   let kind: Kind
   let title: String
@@ -30,6 +30,14 @@ struct TranscriptRow: Identifiable, Equatable {
   /// ISO timestamps, for the "Worked for" duration of a folded turn.
   let startedAt: String?
   let endedAt: String?
+  /// User rows: `turn_start`, `queued_turn`, `steer`, `promoted_queued_to_steer`.
+  let inputIntent: String?
+  /// User rows written by another agent (userMessage.ts `attribution == "agent"`), and its thread.
+  let sentByAgent: Bool
+  let senderThreadId: String?
+  /// Divider rows: red, as "Run interrupted" is; and the thread their action opens.
+  let danger: Bool
+  let linkedThreadId: String?
   /// Changes whenever the source item does. SwiftUI diffs rows on every
   /// publish; comparing a streaming message's full text each time would cost
   /// O(length) per row per frame.
@@ -59,6 +67,13 @@ struct TranscriptRow: Identifiable, Equatable {
     completed = item["status"]?.string == "completed"
     startedAt = item["startedAt"]?.string ?? item["createdAt"]?.string
     endedAt = item["completedAt"]?.string ?? item["updatedAt"]?.string
+    inputIntent = item["inputIntent"]?.string
+    sentByAgent = item["createdBy"]?.string == "agent" && item["creationSource"]?.string != "server"
+      && item["scheduledTaskId"] == nil
+    senderThreadId = item["senderThreadId"]?.string
+    let lifecycle = TranscriptRow.lifecycle(item)
+    danger = lifecycle?.danger ?? false
+    linkedThreadId = lifecycle?.threadId
     var hasher = Hasher()
     hasher.combine(item["updatedAt"]?.string)
     hasher.combine(item["status"]?.string)
@@ -71,7 +86,7 @@ struct TranscriptRow: Identifiable, Equatable {
     case "user_message":
       (kind, title, body) = (.user, "You", text)
     case "assistant_message":
-      (kind, title, body) = (.assistant, "Assistant", text)
+      (kind, title, body) = (.assistant, "Assistant", TranscriptRow.withoutToolsPreamble(text))
     case "reasoning":
       (kind, title, body) = (.reasoning, "Thinking", text)
     case "command_execution":
@@ -81,7 +96,13 @@ struct TranscriptRow: Identifiable, Equatable {
     case "dynamic_tool":
       (kind, title, body) = (.tool, item["title"]?.string ?? item["toolName"]?.string ?? "Tool", "")
     case "file_change":
-      (kind, title, body) = (.tool, "Edited \(item["fileName"]?.string ?? "file")", "")
+      (kind, title, body) = (.tool, TranscriptRow.fileChangeTitle(item), "")
+    case "approval_request":
+      let detail = item["prompt"]?.string ?? item["requestKind"]?.string ?? ""
+      (kind, title, body) = (.tool, TranscriptRow.approvalTitle(item), detail)
+    case "user_input_request":
+      let answered = !(item["questionAnswer"] ?? .null).isNull
+      (kind, title, body) = (.tool, item["title"]?.string ?? (answered ? "Answered questions" : "Input requested"), "")
     case "web_search":
       let patterns = item["patterns"]?.array?.compactMap(\.string).joined(separator: ", ") ?? ""
       (kind, title, body) = (.tool, "Searched \(patterns)", "")
@@ -93,7 +114,8 @@ struct TranscriptRow: Identifiable, Equatable {
       (kind, title, body) = (.error, "Error", message)
     case "subagent":
       let progress = item["result"]?.string ?? item["progress"]?.string ?? ""
-      (kind, title, body) = (.subagent, item["prompt"]?.string ?? "Subagent", progress)
+      let heading = item["title"]?.string ?? item["prompt"]?.string ?? "Subagent"
+      (kind, title, body) = (.subagent, heading, TranscriptRow.previewText(progress))
     case "proposed_plan":
       (kind, title, body) = (.plan, "Proposed plan", item["markdown"]?.string ?? "")
     case "handoff":
@@ -113,6 +135,10 @@ struct TranscriptRow: Identifiable, Equatable {
       }
       (kind, title, body) = (.todo, item["explanation"]?.string ?? "To-do", steps?.joined(separator: "\n") ?? "")
     default:
+      if let lifecycle {
+        (kind, title, body) = (.divider, lifecycle.label, lifecycle.detail)
+        break
+      }
       let message = item["message"]?.string ?? item["summary"]?.string ?? item["title"]?.string ?? ""
       (kind, title, body) = (.notice, type.replacingOccurrences(of: "_", with: " "), message)
     }
@@ -282,6 +308,7 @@ final class AppModel {
     self.server = server
     self.lease = lease
     installCycleTrigger()
+    retryOnActivation()
     lease?.onRenew = { [weak self] bearer in self?.connection?.updateCredential(bearer) }
     if let lease, lease.needsRenewal {
       // Tracked so `disconnect()` during the renewal stops it from connecting.
@@ -307,11 +334,14 @@ final class AppModel {
     self.connection?.close()
     let connection = RpcConnection(server: server, bearer: bearer)
     self.connection = connection
+    self.bearer = bearer
     connection.start()
     phase = .connecting
     streamAlive = false
     configTask?.cancel()
     configTask = followServerConfig(connection)
+    // The open thread keeps what it shows and follows the new connection.
+    thread?.resubscribe(connection)
     shellTask = Task { [weak self] in
       if let config = try? await connection.call("server.getConfig", payload: [:]) {
         self?.capabilities = config["environment"]?["capabilities"] ?? .null
@@ -345,16 +375,42 @@ final class AppModel {
       // A publish still queued in the coalescer must not report this as live.
       self.streamAlive = false
       self.phase = .failed(failure)
-      // Back off while the host stays unreachable: a fixed short retry kept a
-      // laptop waking every 2 s for as long as the server was down.
+      self.lastFailure = failure.replacingOccurrences(of: "Connection closed: ", with: "")
+      // supervisor.ts `retryDelayMs`: a jittered 1–2 s, then doubling to 5
+      // minutes while the host stays unreachable, so a laptop does not wake
+      // every few seconds for as long as the server is down.
       let attempt = self.reconnectAttempt
       self.reconnectAttempt = attempt + 1
-      try? await Task.sleep(for: .seconds(min(60, 2 << min(attempt, 5))), tolerance: .seconds(1))
+      let ceiling = min(300, pow(2, Double(min(attempt, 9) + 1)))
+      try? await Task.sleep(for: .seconds(ceiling / 2 * (1 + Double.random(in: 0...1))), tolerance: .milliseconds(250))
       guard !Task.isCancelled else { return }
-      let bearer = (try? await self.lease?.fresh()) ?? bearer
-      guard !Task.isCancelled else { return }
-      self.connect(server: server, bearer: bearer)
-      if let id = self.selectedThreadId { self.open(threadId: id) }
+      await self.reconnect()
+    }
+  }
+
+  @ObservationIgnored private var bearer = ""
+  /// The last drop's reason, kept while later attempts report "connecting".
+  private(set) var lastFailure = ""
+  @ObservationIgnored private var activationObserver: NSObjectProtocol?
+
+  private func reconnect() async {
+    let bearer = (try? await lease?.fresh()) ?? bearer
+    guard !Task.isCancelled else { return }
+    connect(server: server, bearer: bearer)
+  }
+
+  /// ConnectionWakeups: coming back to the app retries a down server at once
+  /// and restarts the backoff, as the web does on focus.
+  private func retryOnActivation() {
+    activationObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, case .failed = self.phase else { return }
+        self.reconnectAttempt = 0
+        self.shellTask?.cancel()
+        self.shellTask = Task { [weak self] in await self?.reconnect() }
+      }
     }
   }
 
@@ -835,6 +891,8 @@ final class ThreadModel {
   var timeline: [TimelineItem] = []
   /// Side questions by side thread, oldest first (`sideMessages`).
   var sideThreads: [(id: String, messages: [(role: String, text: String)])] = []
+  /// Rewind targets, resume and subagent state (ThreadExtras.swift).
+  var extras = ThreadExtras()
   @ObservationIgnored private var loadingHistory = false
 
   @ObservationIgnored private var state = ThreadState()
@@ -843,7 +901,8 @@ final class ThreadModel {
   ) {
     [weak self] in self?.publish()
   }
-  @ObservationIgnored let connection: RpcConnection
+  /// Replaced on reconnect (`resubscribe`); the published state stays meanwhile.
+  private(set) var connection: RpcConnection
   @ObservationIgnored private let capabilities: JSON
   @ObservationIgnored private var task: Task<Void, Never>?
   @ObservationIgnored private var activeRunId: String?
@@ -869,12 +928,23 @@ final class ThreadModel {
           self.publisher.request()
         }
       } catch {
+        // A dropped connection shows once, in the environment's reconnecting banner.
+        if case .closed? = error as? RpcError { return }
         self?.error = "\(error)"
       }
     }
   }
 
   func stop() { task?.cancel() }
+
+  /// Follows the thread on a new connection after a reconnect. The last
+  /// published rows, title and settings stay until the new snapshot arrives.
+  func resubscribe(_ connection: RpcConnection) {
+    task?.cancel()
+    self.connection = connection
+    state = ThreadState()
+    start()
+  }
 
   private func publish() {
     if state.status == .deleted {
@@ -884,7 +954,10 @@ final class ThreadModel {
     }
     guard let projection = state.projection else { return }
     let visible = projection["visibleTurnItems"]?.array ?? []
-    let next = visible.compactMap { $0["item"].map(TranscriptRow.init(item:)) }
+    // The web shows only the interrupt's result (MessagesTimeline.logic.ts).
+    let next = visible.compactMap { row in
+      row["item"].flatMap { $0["type"]?.string == "run_interrupt_request" ? nil : TranscriptRow(item: $0) }
+    }
     let nextActive = (projection["runs"]?.array ?? []).last {
       ["preparing", "starting", "running", "waiting"].contains($0["status"]?.string ?? "")
     }?.id
@@ -942,6 +1015,8 @@ final class ThreadModel {
     let nextCheckpoints = CheckpointSummary.byId(projection)
     if nextCheckpoints != checkpoints { checkpoints = nextCheckpoints }
     if hasMoreHistory != state.history.hasMoreHistory { hasMoreHistory = state.history.hasMoreHistory }
+    let nextExtras = ThreadExtras(projection, rows: next, hasMoreHistory: state.history.hasMoreHistory)
+    if nextExtras != extras { extras = nextExtras }
     let nextQueue = QueueState.derive(projection)
     if nextQueue != queue { queue = nextQueue }
     let nextRequests = PendingRequest.pending(in: projection)
@@ -1191,6 +1266,8 @@ final class ThreadModel {
     var total = 0
     var index = 0
     var entryId: String?
+    /// Rows near the active match that also hold matches (`navigation`).
+    var rows: Set<String> = []
   }
 
   /// `orchestration.searchThread`: the `index`-th match across the whole
@@ -1204,14 +1281,17 @@ final class ThreadModel {
         payload: ["threadId": .string(threadId), "query": .string(String(trimmed.prefix(200))), "index": .number(Double(max(0, index)))])
     else { return FindResult() }
     let entryId = result["match"]?["entryId"]?.string
-    let row = { self.rows.first { $0.id == entryId || ($0.messageId != nil && $0.messageId == entryId) }?.id }
+    let rowId = { (entry: String?) in self.rows.first { $0.id == entry || ($0.messageId != nil && $0.messageId == entry) }?.id }
+    let row = { rowId(entryId) }
     var pages = 0
     while entryId != nil, row() == nil, hasMoreHistory, pages < 20 {
       await loadEarlier()
       pages += 1
     }
+    let nearby = (result["navigation"]?.array ?? []).compactMap { rowId($0["entryId"]?.string) }
     return FindResult(
-      total: Int(result["totalMatches"]?.number ?? 0), index: Int(result["activeIndex"]?.number ?? 0), entryId: row())
+      total: Int(result["totalMatches"]?.number ?? 0), index: Int(result["activeIndex"]?.number ?? 0), entryId: row(),
+      rows: Set(nearby + [row()].compactMap { $0 }))
   }
 
   static let planPrefix = "PLEASE IMPLEMENT THIS PLAN:\n"
@@ -1313,7 +1393,7 @@ final class ThreadModel {
   }
 
   /// Sends one `ThreadCommands` command; throws so multi-step actions can stop.
-  private func call(_ command: [String: JSON]) async throws {
+  func call(_ command: [String: JSON]) async throws {
     var command = command
     command["commandId"] = .string(UUID().uuidString.lowercased())
     let result = try await connection.call("orchestration.dispatchCommand", payload: .object(command))
@@ -1321,7 +1401,7 @@ final class ThreadModel {
   }
 
   @discardableResult
-  private func dispatch(_ command: [String: JSON]) async -> Bool {
+  func dispatch(_ command: [String: JSON]) async -> Bool {
     do {
       try await call(command)
       error = nil

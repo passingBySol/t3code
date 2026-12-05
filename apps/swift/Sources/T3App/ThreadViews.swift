@@ -33,6 +33,11 @@ struct ThreadView: View {
   @State private var showingDetailsPopover = false
   /// The one transcript row whose text is selectable: the last one hovered.
   @State private var selectableRow: String?
+  /// The row under the pointer, which shows its message actions.
+  @State private var hoveredRow: String?
+  /// The prompt "Edit from here" is confirming.
+  @State private var rewinding: TranscriptRow?
+  @FocusState private var findFocused: Bool
 
   static let page = Int(ProcessInfo.processInfo.environment["T3_WINDOW"] ?? "") ?? 60
 
@@ -54,7 +59,18 @@ struct ThreadView: View {
         AnyView(ProgressView().controlSize(.small).frame(maxWidth: .infinity))
       })
     }
-    let (running, hasWorktree) = (model.running, model.hasWorktree)
+    // MessagesTimeline's list header in a subagent's thread.
+    if model.extras.isSubagent, let parent = model.parentThreadId {
+      let title = context.threadTitle(parent) ?? "Parent thread"
+      let version = Self.hash(title)
+      entries.append(.init(id: "subagent-of", version: version, sizeVersion: version) {
+        AnyView(
+          SystemDividerRow(icon: "cpu", label: "Subagent of", detail: title, actionLabel: "Open parent thread") {
+            openThread(parent)
+          })
+      })
+    }
+    let (running, hasWorktree, extras) = (model.running, model.hasWorktree, model.extras)
     for item in items {
       if let fold = item.fold {
         let open = expanded.contains(item.id)
@@ -66,12 +82,25 @@ struct ThreadView: View {
         })
       } else if let row = item.row {
         let selectable = selectableRow == row.id
-        let size = Self.hash(row.revision, row.kind, row.title, row.streaming, running, hasWorktree)
-        entries.append(.init(id: row.id, version: Self.hash(size, selectable), sizeVersion: size) {
+        let hovered = hoveredRow == row.id
+        let mark = findMark(row.id)
+        let size = Self.hash(
+          row.revision, row.kind, row.title, row.streaming, running, hasWorktree, extras.revertTargets[row.id],
+          extras.resumableRunId == row.runId)
+        entries.append(.init(id: row.id, version: Self.hash(size, selectable, hovered, mark), sizeVersion: size) {
           AnyView(
-            rowView(row)
+            rowView(row, hovered: hovered)
+              .findTint(row.kind == .user ? nil : mark)
+              .environment(\.findMark, mark)
               .environment(\.transcriptSelectable, selectable)
-              .onHover { if $0, selectableRow != row.id { selectableRow = row.id } })
+              .onHover { inside in
+                if inside {
+                  if selectableRow != row.id { selectableRow = row.id }
+                  if hoveredRow != row.id { hoveredRow = row.id }
+                } else if hoveredRow == row.id {
+                  hoveredRow = nil
+                }
+              })
         })
       }
     }
@@ -165,7 +194,9 @@ struct ThreadView: View {
           }
         }
         VStack(spacing: Zoom.px(8)) {
-          if let error = model.error {
+          if let issue = context.connectionIssue {
+            ReconnectingBanner(label: context.environmentLabel, detail: issue)
+          } else if let error = model.error {
             Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).lineLimit(3)
           }
           ForEach(model.pendingRequests) { request in
@@ -180,15 +211,20 @@ struct ThreadView: View {
         Color.clear.frame(height: 0).task(id: model.rows.count) {
           if shell == nil, Debug.environment["T3_TERMINAL_INPUT"] != nil { shell = terminal() }
         }
-        ComposerView(
-          settings: model.settings, providers: providers, running: model.running, handoffFrom: model.handoffFrom,
-          assist: assist,
-          onSend: { text, images, delivery in await model.send(text, images: images, delivery: delivery) },
-          onStop: { Task { await model.interrupt() } },
-          onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
-          onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
-          onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } })
-        .padding(onLane(16))
+        if model.extras.isProviderSubagent {
+          subagentFooter.padding(onLane(16))
+        } else {
+          ComposerView(
+            settings: model.settings, providers: providers, running: model.running, handoffFrom: model.handoffFrom,
+            assist: assist,
+            onSend: { text, images, delivery in await model.send(text, images: images, delivery: delivery) },
+            onStop: { Task { await model.interrupt() } },
+            onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
+            onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
+            onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } },
+            canSubmit: context.connectionIssue == nil)
+          .padding(onLane(16))
+        }
       }
       .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
       // The web docks the terminal drawer under the composer, full width.
@@ -208,6 +244,12 @@ struct ThreadView: View {
         HStack(spacing: Zoom.px(10)) {
           if !context.projectTitle.isEmpty {
             Text(context.projectTitle).foregroundStyle(Theme.mutedForeground)
+            Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
+          }
+          if model.extras.isSubagent, let parent = model.parentThreadId {
+            Button(context.threadTitle(parent) ?? "Parent thread") { openThread(parent) }
+              .buttonStyle(.plain).foregroundStyle(Theme.mutedForeground)
+              .accessibilityLabel("Open parent thread: \(context.threadTitle(parent) ?? "Parent thread")")
             Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
           }
           Text(model.deleted ? "Deleted thread" : model.title).fontWeight(.medium).foregroundStyle(Theme.foreground)
@@ -250,19 +292,64 @@ struct ThreadView: View {
       DiffView(thread: model, target: target) { diffTarget = nil }
     }
     .confirmationDialog(
-      restoring?.files == true ? "Restore conversation and files?" : "Restore conversation only?",
+      restoring?.files == true ? "Restore conversation and files?" : "Roll back this thread to the selected checkpoint?",
       isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } })
     ) {
-      Button("Restore", role: .destructive) {
+      Button("Roll back", role: .destructive) {
         if let restoring { Task { await model.restore(checkpointId: restoring.checkpointId, restoreFiles: restoring.files) } }
         restoring = nil
       }
     } message: {
       Text(
         restoring?.files == true
-          ? "Turns after this checkpoint are rolled back, and the workspace files return to this point."
-          : "Turns after this checkpoint are rolled back. Workspace files are left as they are.")
+          ? "Turns after this checkpoint are rolled back, and the workspace files return to this point. This action cannot be undone."
+          : "Turns after this checkpoint are rolled back. Workspace files are left as they are. This action cannot be undone.")
     }
+    // ChatOverlayHosts.tsx `RevertConfirmHost`. File restore needs an isolated
+    // worktree, so the web's "Revert files too" is offered only there.
+    .alert(
+      "Edit from here?", isPresented: Binding(get: { rewinding != nil }, set: { if !$0 { rewinding = nil } }),
+      presenting: rewinding
+    ) { row in
+      Button("Revert and keep changes") { Task { await model.rewind(to: row, restoreFiles: false) } }
+        .keyboardShortcut(.defaultAction)
+      if model.hasWorktree {
+        Button("Revert files too", role: .destructive) { Task { await model.rewind(to: row, restoreFiles: true) } }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text(
+        model.hasWorktree
+          ? "Rewind chat to before this message. Your prompt returns to the composer. “Revert files too” also undoes your own edits."
+          : "Rewind chat to before this message. Your prompt returns to the composer. Files stay as they are.")
+    }
+  }
+
+  /// ProviderSubagentBar's model, effort and run status.
+  private var subagentFooter: some View {
+    let settings = model.settings
+    let catalog = providers.first { $0.id == settings?.instanceId }?.models.first { $0.id == settings?.model }
+    let effort = settings.flatMap { settings in
+      settings.descriptors(in: providers).first { ThreadView.effortOptionIds.contains($0.id) }.flatMap { descriptor in
+        let value = settings.value(of: descriptor).string
+        return descriptor.choices?.first { $0.id == value }?.label
+      }
+    }
+    return SubagentFooterBar(
+      model: catalog?.name ?? settings?.model ?? "Subagent", effort: effort, run: model.extras.latestRun,
+      openParent: model.parentThreadId.map { parent in { openThread(parent) } }
+    )
+    .background(Theme.card, in: RoundedRectangle(cornerRadius: Zoom.px(24)))
+    .overlay { RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border) }
+    .padding(.bottom, Zoom.px(12))
+  }
+
+  /// threadExecution.ts `REASONING_EFFORT_OPTION_IDS`.
+  static let effortOptionIds: Set<String> = ["reasoningEffort", "effort", "reasoning", "variant", "reasoning_effort"]
+
+  private func findMark(_ id: String) -> FindMark? {
+    guard finding, found.rows.contains(id) else { return nil }
+    return FindMark(query: findQuery.trimmingCharacters(in: .whitespacesAndNewlines), active: found.entryId == id)
   }
 
   /// ChatView.tsx `useChatShortcuts` commands.
@@ -277,6 +364,7 @@ struct ThreadView: View {
     return [
       "chat.find": {
         finding = true
+        findFocused = true
         return true
       },
       "terminal.toggle": {
@@ -328,10 +416,15 @@ struct ThreadView: View {
       Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
       TextField("Find in thread", text: $findQuery)
         .textFieldStyle(.roundedBorder)
-        .onSubmit { Task { found = await model.find(findQuery, index: found.entryId == nil ? 0 : found.index + 1) } }
+        .focused($findFocused)
+        .onAppear { findFocused = true }
+        .onSubmit {
+          Task { found = await model.find(findQuery, index: found.entryId == nil ? 0 : (found.index + 1) % max(found.total, 1)) }
+          findFocused = true
+        }
       Text(found.total == 0 ? (findQuery.isEmpty ? "" : "No matches") : "\(found.index + 1) of \(found.total)")
         .font(.ui(.caption)).foregroundStyle(.secondary).monospacedDigit()
-      Button { Task { found = await model.find(findQuery, index: max(0, found.index - 1)) } } label: { Image(systemName: "chevron.up") }
+      Button { Task { found = await model.find(findQuery, index: (found.index - 1 + found.total) % max(found.total, 1)) } } label: { Image(systemName: "chevron.up") }
         .disabled(found.total == 0)
         .accessibilityLabel("Previous match")
       Button { Task { found = await model.find(findQuery, index: (found.index + 1) % max(found.total, 1)) } } label: { Image(systemName: "chevron.down") }
@@ -353,21 +446,89 @@ struct ThreadView: View {
     }
   }
 
-  @ViewBuilder private func rowView(_ row: TranscriptRow) -> some View {
+  @ViewBuilder private func checkpointMenu(_ checkpointId: String, title: String) -> some View {
+    Button("Show changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: title) }
+    Divider()
+    if model.hasWorktree {
+      Button("Restore conversation and files…") { restoring = (checkpointId, true) }
+        .disabled(model.running)
+    }
+    Button("Restore conversation only…") { restoring = (checkpointId, false) }
+      .disabled(model.running)
+  }
+
+  /// MessagesTimeline.tsx hover actions: "Edit from here" and copy on a
+  /// prompt; copy and fork on a finished reply. The context menu has the same.
+  private func messageActions(_ row: TranscriptRow) -> [MessageActionsBar.Action] {
+    let copy = MessageActionsBar.Action(label: "Copy message", icon: "doc.on.doc") {
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(row.body, forType: .string)
+    }
+    if row.kind == .user {
+      let edit = model.extras.revertTargets[row.id] != nil && !model.running
+      return (edit ? [.init(label: "Edit from here", icon: "arrow.uturn.backward") { rewinding = row }] : []) + [copy]
+    }
+    guard !model.running, !model.extras.isProviderSubagent else { return [copy] }
+    return [
+      copy,
+      .init(label: "Fork from this response", icon: "arrow.triangle.branch") {
+        Task { if let id = await model.fork(runId: row.runId) { openThread(id) } }
+      },
+    ]
+  }
+
+  @ViewBuilder private func rowView(_ row: TranscriptRow, hovered: Bool) -> some View {
     if let checkpointId = row.checkpointId {
-      RowView(row: row)
-        .onTapGesture { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
-        .contextMenu {
-          Button("Show changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
-          Divider()
-          if model.hasWorktree {
-            Button("Restore conversation and files…") { restoring = (checkpointId, true) }
-              .disabled(model.running)
-          }
-          Button("Restore conversation only…") { restoring = (checkpointId, false) }
-            .disabled(model.running)
+      HStack(spacing: Zoom.px(8)) {
+        RowView(row: row)
+          .onTapGesture { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
+          .help("Click to see this turn's changes")
+        Spacer(minLength: 0)
+        Menu { checkpointMenu(checkpointId, title: row.title) } label: {
+          Label("Restore", systemImage: "clock.arrow.circlepath")
         }
-        .help("Click to see this turn's changes")
+        .menuStyle(.button).buttonStyle(.borderless).fixedSize()
+        .font(.scaled(12)).foregroundStyle(Theme.mutedForeground)
+        .help("Show this turn's changes or roll back to it")
+      }
+      .contextMenu { checkpointMenu(checkpointId, title: row.title) }
+    } else if row.kind == .divider {
+      if row.isInterruption, row.runId != nil, row.runId == model.extras.resumableRunId, !model.running {
+        SystemDividerRow(
+          icon: "xmark", label: row.title, detail: row.body, danger: true, actionLabel: "Resume thread",
+          actionText: "Resume"
+        ) { Task { await model.resume() } }
+      } else if let linked = row.linkedThreadId {
+        SystemDividerRow(
+          icon: "arrow.triangle.branch", label: row.title, detail: row.body, danger: row.danger,
+          actionLabel: row.title == "Forked from conversation" ? "Open source conversation" : "Open fork"
+        ) { openThread(linked) }
+      } else {
+        SystemDividerRow(icon: row.isInterruption ? "xmark" : "minus", label: row.title, detail: row.body, danger: row.danger)
+      }
+    } else if row.kind == .user {
+      let actions = messageActions(row)
+      VStack(alignment: .trailing, spacing: Zoom.px(4)) {
+        if row.sentByAgent {
+          Group {
+            if let sender = row.senderThreadId {
+              Button("Sent by another agent") { openThread(sender) }.buttonStyle(.plain)
+                .accessibilityLabel("Open sending thread")
+            } else {
+              Text("Sent by another agent")
+            }
+          }
+          .font(.scaled(11)).foregroundStyle(Theme.mutedForeground.opacity(0.8))
+        }
+        if row.inputIntent == "steer" || row.inputIntent == "promoted_queued_to_steer" {
+          Label("Steer", systemImage: "arrow.turn.down.right").font(.scaled(11)).foregroundStyle(Theme.mutedForeground)
+        }
+        RowView(row: row)
+        MessageActionsBar(actions: actions, visible: hovered, alignment: .trailing)
+      }
+      .contextMenu {
+        ForEach(actions) { action in Button(action.label, action: action.run) }
+      }
     } else if row.hasOutput {
       CommandRowView(row: row, thread: model)
     } else if row.kind == .subagent {
@@ -378,13 +539,15 @@ struct ThreadView: View {
       } inNewThread: {
         Task { if let id = await model.implementPlanInNewThread(planId: planId, markdown: row.body) { openThread(id) } }
       }
-    } else if row.kind == .assistant, row.completed, !model.running {
-      RowView(row: row)
-        .contextMenu {
-          Button("Fork from here") {
-            Task { if let id = await model.fork(runId: row.runId) { openThread(id) } }
-          }
-        }
+    } else if row.kind == .assistant, row.completed, !row.streaming {
+      let actions = messageActions(row)
+      VStack(alignment: .leading, spacing: Zoom.px(4)) {
+        RowView(row: row)
+        MessageActionsBar(actions: actions, visible: hovered)
+      }
+      .contextMenu {
+        ForEach(actions) { action in Button(action.label, action: action.run) }
+      }
     } else {
       RowView(row: row)
     }
@@ -633,6 +796,11 @@ struct DraftView: View {
 
 struct RowView: View {
   let row: TranscriptRow
+  @Environment(\.findMark) private var findMark
+
+  private func text(_ string: String) -> Text {
+    Text(findMark?.highlighting(string) ?? AttributedString(string))
+  }
 
   var body: some View {
     switch row.kind {
@@ -648,7 +816,7 @@ struct RowView: View {
         if !row.body.isEmpty {
           HStack {
             Spacer(minLength: 0)
-            Text(row.body)
+            text(row.body)
               .font(.scaled(14))
               .lineSpacing(Zoom.px(5))
               .foregroundStyle(Theme.foreground)
@@ -667,12 +835,12 @@ struct RowView: View {
         .font(Theme.Text.sm).italic().foregroundStyle(Theme.mutedForeground).lineLimit(row.streaming ? nil : 3)
     case .tool, .notice:
       VStack(alignment: .leading, spacing: 2) {
-        Text(row.title).font(Theme.Text.mono).lineLimit(2)
-        if !row.body.isEmpty { Text(row.body).font(Theme.Text.sm) }
+        text(row.title).font(Theme.Text.mono).lineLimit(2)
+        if !row.body.isEmpty { text(row.body).font(Theme.Text.sm) }
       }
       .foregroundStyle(Theme.mutedForeground)
     case .error:
-      Text(row.body).font(Theme.Text.base).foregroundStyle(Theme.error).selectableInTranscript()
+      text(row.body).font(Theme.Text.base).foregroundStyle(Theme.error).selectableInTranscript()
     case .todo:
       VStack(alignment: .leading, spacing: Zoom.px(4)) {
         Text(row.title).font(.scaled(13, weight: .medium))
@@ -682,7 +850,7 @@ struct RowView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(Theme.muted, in: RoundedRectangle(cornerRadius: Theme.radius))
       .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.border))
-    case .subagent, .plan:
+    case .subagent, .plan, .divider:
       Text(row.title).font(Theme.Text.sm)
     }
   }

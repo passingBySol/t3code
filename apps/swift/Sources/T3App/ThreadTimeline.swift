@@ -15,35 +15,69 @@ struct TimelineItem: Identifiable, Equatable {
 
   /// A finished run keeps its prompt, final answer, plans, errors and
   /// checkpoints in view; everything else folds. A run still working or
-  /// streaming stays open, as on the web.
+  /// streaming stays open, as does one the user stopped, as on the web.
+  ///
+  /// Each fold sits right under the prompt that started its response. A row
+  /// can belong to a later run than its place suggests (resuming a subagent
+  /// moves its item to the resuming run), so it folds with the response it
+  /// sits in, not above the later prompt.
   static func build(_ rows: [TranscriptRow], activeRunId: String?) -> [TimelineItem] {
-    var runRows: [String: [TranscriptRow]] = [:]
-    for row in rows { if let run = row.runId { runRows[run, default: []].append(row) } }
+    var promptIndex: [String: Int] = [:]
+    var interrupted = Set<String>()
+    for (index, row) in rows.enumerated() {
+      if startsResponse(row), let run = row.runId, promptIndex[run] == nil { promptIndex[run] = index }
+      if row.isInterruption, let run = row.runId { interrupted.insert(run) }
+    }
+    var groups: [String: (rows: [TranscriptRow], anchor: String)] = [:]
+    var order: [String] = []
+    var responseRun: String?
+    var pendingAnchor: String?
+    for (index, row) in rows.enumerated() {
+      if startsResponse(row) {
+        responseRun = row.runId
+        pendingAnchor = rows.indices.contains(index + 1) ? rows[index + 1].id : nil
+        continue
+      }
+      guard let own = row.runId, foldable.contains(row.kind) || row.kind == .plan || row.kind == .error else { continue }
+      let run = (promptIndex[own] ?? -1) > index ? responseRun ?? own : own
+      if groups[run] == nil {
+        groups[run] = ([], pendingAnchor ?? row.id)
+        order.append(run)
+        pendingAnchor = nil
+      }
+      groups[run]?.rows.append(row)
+    }
     var hiddenIds = Set<String>()
-    var folds: [String: Fold] = [:]
-    for (run, group) in runRows where run != activeRunId && !group.contains(where: \.streaming) {
-      let terminal = group.last { $0.kind == .assistant }?.id
-      let hidden = group.filter { row in
-        row.id != terminal && row.checkpointId == nil
-          && [.assistant, .reasoning, .tool, .notice, .todo, .subagent].contains(row.kind)
+    var foldsByAnchor: [String: (run: String, fold: Fold)] = [:]
+    for run in order {
+      guard let group = groups[run], run != activeRunId, !interrupted.contains(run),
+        !group.rows.contains(where: \.streaming)
+      else { continue }
+      let terminal = group.rows.last { $0.kind == .assistant }?.id
+      let hidden = group.rows.filter { row in
+        row.id != terminal && row.checkpointId == nil && foldable.contains(row.kind)
       }
       guard !hidden.isEmpty else { continue }
       hidden.forEach { hiddenIds.insert($0.id) }
-      folds[run] = Fold(label: label(group), hidden: hidden)
+      foldsByAnchor[group.anchor] = (run, Fold(label: label(group.rows), hidden: hidden))
     }
     var items: [TimelineItem] = []
     items.reserveCapacity(rows.count)
-    var emitted = Set<String>()
     for row in rows {
-      guard hiddenIds.contains(row.id) else {
-        items.append(TimelineItem(id: row.id, row: row, fold: nil))
-        continue
-      }
-      if let run = row.runId, emitted.insert(run).inserted, let fold = folds[run] {
+      if let (run, fold) = foldsByAnchor[row.id] {
         items.append(TimelineItem(id: "fold:\(run)", row: nil, fold: fold))
       }
+      if !hiddenIds.contains(row.id) { items.append(TimelineItem(id: row.id, row: row, fold: nil)) }
     }
     return items
+  }
+
+  private static let foldable: Set<TranscriptRow.Kind> = [.assistant, .reasoning, .tool, .notice, .todo, .subagent]
+
+  /// MessagesTimeline.logic.ts `timelineEntryStartsResponse`: a prompt that
+  /// is not a steer.
+  private static func startsResponse(_ row: TranscriptRow) -> Bool {
+    row.kind == .user && row.inputIntent != "steer" && row.inputIntent != "promoted_queued_to_steer"
   }
 
   private static func label(_ group: [TranscriptRow]) -> String {
