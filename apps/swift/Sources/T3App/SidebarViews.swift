@@ -400,7 +400,7 @@ struct SidebarView: View {
         .accessibilityAddTraits(environment.key == state.current?.key ? .isSelected : [])
         .help(tunnel ?? "New projects and the footer act on the selected server")
         .contextMenu {
-          Button("Remove server…", role: .destructive) { removingServer = environment }
+          Button("Remove Server…", role: .destructive) { removingServer = environment }
         }
       }
     }
@@ -424,14 +424,14 @@ struct SidebarView: View {
         setColor: { setColor($0, for: section.id) }
       )
       .contextMenu {
-        Button("New thread") { owner?.startDraft(projectId: section.representative.projectId) }
-        Button("Set color…") { colorPicking = section.id }
+        Button("New Thread") { owner?.startDraft(projectId: section.representative.projectId) }
+        Button("Set Color…") { colorPicking = section.id }
         Divider()
-        Button("Rename project…") {
+        Button("Rename Project…") {
           projectTitle = section.title
           renamingProject = section
         }
-        Button("Remove project…", role: .destructive) { removingProject = section }
+        Button("Remove Project…", role: .destructive) { removingProject = section }
       }
       if open {
         ForEach(section.pinned) { row($0, .pinned, now: now, section: section, siblings: reorders ? section.pinned : nil) }
@@ -518,7 +518,7 @@ struct SidebarView: View {
       // threadActionMenu.logic.ts, trimmed to the actions this app keeps.
       let forkTargets = state.environment(thread.environment)?.forkTargets(thread) ?? []
       if !forkTargets.isEmpty {
-        Menu("Fork to") {
+        Menu("Fork To") {
           ForEach(forkTargets, id: \.label) { target in
             Button(target.label) {
               Task { await state.environment(thread.environment)?.fork(threadId: thread.threadId, to: target.selection) }
@@ -527,29 +527,29 @@ struct SidebarView: View {
         }
       }
       if shelf == .pinned {
-        action("Unpin thread", .unpin, thread)
+        action("Unpin Thread", .unpin, thread)
       } else {
-        action("Pin thread", .pin, thread)
+        action("Pin Thread", .pin, thread)
       }
       if shelf == .settled {
-        action("Un-settle thread", .unsettle, thread)
+        action("Unsettle Thread", .unsettle, thread)
       } else {
-        action("Settle thread", .settle, thread)
+        action("Settle Thread", .settle, thread)
       }
       if shelf == .snoozed {
-        action("Wake thread", .unsnooze, thread)
+        action("Wake Thread", .unsnooze, thread)
       } else {
         Menu("Snooze") {
           SnoozeMenuItems(snooze: { run(.snooze(until: $0), thread) }, custom: { customSnoozing = thread })
         }
       }
       Divider()
-      Button("Rename thread") {
+      Button("Rename Thread…") {
         renameText = thread.title
         renaming = thread
       }
-      action("Regenerate title", .regenerateTitle, thread)
-      action("Mark unread", .markUnread, thread)
+      action("Regenerate Title", .regenerateTitle, thread)
+      action("Mark as Unread", .markUnread, thread)
       Divider()
       Menu("Copy") {
         if let path = thread.worktreePath ?? workspaceRoot(of: thread) {
@@ -558,10 +558,10 @@ struct SidebarView: View {
         if let branch = thread.branch { Button("Branch") { copy(branch) } }
         Button("Thread ID") { copy(thread.threadId) }
       }
-      Button("Project settings") { NotificationCenter.default.post(name: .showSettings, object: SettingsPage.projects) }
+      Button("Project Settings…") { NotificationCenter.default.post(name: .showSettings, object: SettingsPage.projects) }
       Divider()
-      action("Archive thread", .archive, thread)
-      Button("Delete", role: .destructive) {
+      action("Archive Thread", .archive, thread)
+      Button(ClientSettings.confirmThreadDelete ? "Delete Thread…" : "Delete Thread", role: .destructive) {
         if ClientSettings.confirmThreadDelete {
           deleting = thread
         } else {

@@ -447,13 +447,13 @@ struct ThreadView: View {
   }
 
   @ViewBuilder private func checkpointMenu(_ checkpointId: String, title: String) -> some View {
-    Button("Show changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: title) }
+    Button("Show Changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: title) }
     Divider()
     if model.hasWorktree {
-      Button("Restore conversation and files…") { restoring = (checkpointId, true) }
+      Button("Restore Conversation and Files…") { restoring = (checkpointId, true) }
         .disabled(model.running)
     }
-    Button("Restore conversation only…") { restoring = (checkpointId, false) }
+    Button("Restore Conversation Only…") { restoring = (checkpointId, false) }
       .disabled(model.running)
   }
 
@@ -542,7 +542,7 @@ struct ThreadView: View {
         MessageActionsBar(actions: actions, visible: hovered, alignment: .trailing)
       }
       .contextMenu {
-        ForEach(actions) { action in Button(action.label, action: action.run) }
+        ForEach(actions) { action in Button(action.label, systemImage: action.icon, action: action.run) }
       }
     } else if row.hasOutput {
       CommandRowView(row: row, thread: model)
@@ -561,7 +561,7 @@ struct ThreadView: View {
         MessageActionsBar(actions: actions, visible: hovered)
       }
       .contextMenu {
-        ForEach(actions) { action in Button(action.label, action: action.run) }
+        ForEach(actions) { action in Button(action.label, systemImage: action.icon, action: action.run) }
       }
     } else {
       RowView(row: row)
