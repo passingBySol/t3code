@@ -645,11 +645,14 @@ final class AppModel {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
     let name = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-    _ = await mutateProject([
-      "type": "project.create", "projectId": .string(UUID().uuidString.lowercased()),
+    let projectId = UUID().uuidString.lowercased()
+    let created = await mutateProject([
+      "type": "project.create", "projectId": .string(projectId),
       "title": .string(name?.isEmpty == false ? name! : URL(fileURLWithPath: trimmed).lastPathComponent),
       "workspaceRoot": .string(trimmed),
     ])
+    // CommandPalette.tsx: a new project opens on a new thread draft.
+    if created { startDraft(projectId: projectId) }
   }
 
   func renameProject(_ projectId: String, title: String) async {
