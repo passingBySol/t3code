@@ -46,6 +46,8 @@ import T3Core
   private func handler(_ command: String, in window: NSWindow?) -> (() -> Bool)? {
     for scope in scopes.reversed() where scope.window === window {
       if let handler = scope.handlers[command] { return handler }
+      // A modal scope (the command palette) hides the window behind it, like the web's `inert`.
+      if scope.modal { return nil }
     }
     return nil
   }
@@ -59,8 +61,8 @@ import T3Core
   }
 
   /// Runs `command` in the window the running command came from (one handler invoking another).
-  @discardableResult func run(_ command: String) -> Bool {
-    handler(command, in: window)?() ?? false
+  @discardableResult func run(_ command: String, in window: NSWindow? = nil) -> Bool {
+    handler(command, in: window ?? self.window)?() ?? false
   }
 
   /// The binding a menu shows: what the command's rules give outside any focus.
@@ -135,8 +137,8 @@ import T3Core
 extension View {
   /// Commands this view runs while it is on screen. A handler returning false
   /// lets the key through, like a web handler that does not prevent default.
-  func shortcutHandlers(_ handlers: [String: () -> Bool]) -> some View {
-    background(ShortcutHandlers(handlers: handlers))
+  func shortcutHandlers(_ handlers: [String: () -> Bool], modal: Bool = false) -> some View {
+    background(ShortcutHandlers(handlers: handlers, modal: modal))
   }
 
   /// Names this view for focus checks (`preview`, `composer`, …) or for
@@ -149,10 +151,12 @@ extension View {
 
 private final class HandlerView: NSView {
   var handlers: [String: () -> Bool] = [:]
+  var modal = false
 }
 
 private struct ShortcutHandlers: NSViewRepresentable {
   let handlers: [String: () -> Bool]
+  let modal: Bool
 
   func makeNSView(context: Context) -> HandlerView {
     let view = HandlerView()
@@ -160,7 +164,10 @@ private struct ShortcutHandlers: NSViewRepresentable {
     return view
   }
 
-  func updateNSView(_ view: HandlerView, context: Context) { view.handlers = handlers }
+  func updateNSView(_ view: HandlerView, context: Context) {
+    view.handlers = handlers
+    view.modal = modal
+  }
 
   static func dismantleNSView(_ view: HandlerView, coordinator: ()) {
     Shortcuts.shared.scopes.removeAll { $0 === view }

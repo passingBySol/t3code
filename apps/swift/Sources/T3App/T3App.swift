@@ -101,7 +101,6 @@ struct T3App: App {
 
 struct RootView: View {
   let state: AppState
-  @State private var showingPalette = false
   @State private var addingServer = false
   private let addServerRequests = NotificationCenter.default.publisher(for: .addServer)
   /// `T3_OPEN_SETTINGS=<page>` opens Settings at launch, for scripted checks.
@@ -109,7 +108,6 @@ struct RootView: View {
   /// The environment Settings edits; the window's selection stays put.
   @State private var settingsEnvironment: String?
   @State private var settingsProject: String?
-  @State private var paletteQuery = ""
   @State private var columns = NavigationSplitViewVisibility.all
 
   /// Window-wide commands (AppSidebarLayout.tsx, _chat.tsx, Sidebar.tsx, CommandPalette.tsx).
@@ -123,9 +121,8 @@ struct RootView: View {
       model.startDraft(projectId: project)
       return true
     }
-    let palette = { (query: String) in
-      paletteQuery = query
-      showingPalette = true
+    let palette = { (intent: PaletteIntent) in
+      CommandPalettePresenter.shared.present(intent, state: state)
       return true
     }
     let settings = { (page: SettingsPage) in
@@ -144,9 +141,12 @@ struct RootView: View {
       },
       "navigation.back": { state.navigate(-1) },
       "navigation.forward": { state.navigate(1) },
-      "commandPalette.toggle": { palette("") },
+      "commandPalette.toggle": {
+        CommandPalettePresenter.shared.toggle(state: state)
+        return true
+      },
       // With several projects the web asks which one, through the palette.
-      "chat.new": { model.sections.count > 1 ? palette("New thread in ") : newThread() },
+      "chat.new": { state.sidebar.count > 1 ? palette(.newThreadIn) : newThread() },
       "chat.newLocal": newThread,
       "thread.previous": {
         state.openRelative(-1)
@@ -165,7 +165,7 @@ struct RootView: View {
       "thread.pin": { thread(row(\.pinned) ? .unpin : .pin) },
       "thread.undo": model.undoLastAction,
       "usage.open": { settings(.usage) },
-      "theme.select": { settings(.appearance) },
+      "theme.select": { palette(.changeTheme) },
       "appearance.cycle": {
         let modes = ["system", "light", "dark"]
         let current = UserDefaults.standard.string(forKey: "appearance") ?? "system"
@@ -219,9 +219,6 @@ struct RootView: View {
           }
       }
       .environment(\.rpcConnection, model.viewConnection)
-      .sheet(isPresented: $showingPalette) {
-        CommandPaletteView(model: model, query: paletteQuery) { showingPalette = false }
-      }
       .shortcutHandlers(handlers(model))
       .onChange(of: state.selectionTag) { state.recordVisit() }
       .modifier(ScriptedPullRequest(model: model))
@@ -312,111 +309,6 @@ struct ServerSettingsView: View {
   private func value(_ text: String?) -> some View {
     Text(text ?? "—").font(Theme.Text.sm).foregroundStyle(Theme.mutedForeground).textSelection(.enabled).lineLimit(1)
       .truncationMode(.middle)
-  }
-}
-
-/// ⌘K: jump to a thread by title or content, or run an action.
-struct CommandPaletteView: View {
-  let model: AppModel
-  @State var query: String
-  let close: () -> Void
-  @State private var serverMatches: [AppModel.SearchMatch] = []
-
-  private var titleMatches: [(id: String, title: String, project: String)] {
-    let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-    let all = model.threadTitles
-    guard !needle.isEmpty else { return Array(all.prefix(8)) }
-    return Array(all.filter { $0.title.localizedStandardContains(needle) }.prefix(12))
-  }
-
-  private var actions: [(title: String, run: () -> Void)] {
-    var list: [(String, () -> Void)] = model.sections.map { section in
-      ("New thread in \(section.title)", { model.startDraft(projectId: section.id) })
-    }
-    list.append(("Archived threads…", { NotificationCenter.default.post(name: .showArchived, object: nil) }))
-    list.append(("Add server or SSH host…", { NotificationCenter.default.post(name: .addServer, object: nil) }))
-    list.append(("Pull requests…", { NotificationCenter.default.post(name: .showPullRequests, object: nil) }))
-    list.append(("Settings…", { NotificationCenter.default.post(name: .showSettings, object: nil) }))
-    let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-    return needle.isEmpty ? list : list.filter { $0.0.localizedStandardContains(needle) }
-  }
-
-  var body: some View {
-    VStack(spacing: 0) {
-      TextField("Search threads or run a command", text: $query)
-        .textFieldStyle(.plain)
-        .font(.title3)
-        .padding(14)
-        .onSubmit(openFirst)
-      Divider()
-      List {
-        if !titleMatches.isEmpty {
-          Section("Threads") {
-            ForEach(titleMatches, id: \.id) { match in
-              Button { open(match.id) } label: {
-                HStack {
-                  Text(match.title).lineLimit(1)
-                  Spacer()
-                  Text(match.project).foregroundStyle(.secondary).font(.caption)
-                }
-              }
-              .buttonStyle(.plain)
-            }
-          }
-        }
-        if !serverMatches.isEmpty {
-          Section("In messages") {
-            ForEach(serverMatches) { match in
-              Button { open(match.threadId) } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(match.title).lineLimit(1)
-                  Text(match.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-              }
-              .buttonStyle(.plain)
-            }
-          }
-        }
-        if !actions.isEmpty {
-          Section("Actions") {
-            ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
-              Button(action.title) {
-                close()
-                action.run()
-              }
-              .buttonStyle(.plain)
-            }
-          }
-        }
-      }
-    }
-    .frame(width: 560, height: 420)
-    .task(id: query) {
-      // Wait for a pause in typing before asking the server.
-      try? await Task.sleep(for: .milliseconds(220))
-      if Task.isCancelled { return }
-      serverMatches = await model.searchThreads(query)
-    }
-    .onExitCommand(perform: close)
-    .shortcutHandlers([
-      "commandPalette.toggle": {
-        close()
-        return true
-      }
-    ])
-  }
-
-  private func open(_ id: String) {
-    close()
-    model.open(threadId: id)
-  }
-
-  private func openFirst() {
-    if let first = titleMatches.first {
-      open(first.id)
-    } else if let first = serverMatches.first {
-      open(first.threadId)
-    }
   }
 }
 

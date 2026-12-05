@@ -76,7 +76,8 @@ import WebKit
     // Events posted without a window carry a screen location.
     let window = event.window ?? NSApplication.shared.windows.first { $0.isVisible && $0.frame.contains(event.locationInWindow) }
     let location = event.window == nil ? window?.convertPoint(fromScreen: event.locationInWindow) : event.locationInWindow
-    guard let content = window?.contentView, let location,
+    // From the frame view, so overlays above the content view (the command palette) win.
+    guard let content = window?.contentView?.superview ?? window?.contentView, let location,
       var view = content.hitTest(content.convert(location, from: nil))
     else { return nil }
     var found: NSScrollView?

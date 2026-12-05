@@ -557,6 +557,8 @@ final class AppModel {
     let threadId: String
     let title: String
     let snippet: String
+    /// "user", "assistant" or "title".
+    var source = ""
     var id: String { threadId + snippet }
   }
 
@@ -578,7 +580,9 @@ final class AppModel {
     let titles = Dictionary(threadTitles.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
     return (result?["matches"]?.array ?? []).compactMap { match in
       guard let id = match["threadId"]?.string else { return nil }
-      return SearchMatch(threadId: id, title: titles[id] ?? "Thread", snippet: match["snippet"]?.string ?? "")
+      return SearchMatch(
+        threadId: id, title: titles[id] ?? "Thread", snippet: match["snippet"]?.string ?? "",
+        source: match["source"]?.string ?? "")
     }
   }
 

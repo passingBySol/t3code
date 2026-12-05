@@ -199,7 +199,7 @@ enum Debug {
       let keys: [String: (String, UInt16)] = [
         "down": (String(UnicodeScalar(NSDownArrowFunctionKey)!), 125), "up": (String(UnicodeScalar(NSUpArrowFunctionKey)!), 126),
         "return": ("\r", 36), "escape": ("\u{1b}", 53), "s": ("s", 1), "x": ("x", 7), "k": ("k", 40),
-        "[": ("[", 33), "]": ("]", 30), "=": ("=", 24), "-": ("-", 27),
+        "[": ("[", 33), "]": ("]", 30), "=": ("=", 24), "-": ("-", 27), "backspace": ("\u{7f}", 51),
       ]
       // Modifier prefixes: `cmd+shift+b`, `alt+up`, `ctrl+r`.
       var modifiers: NSEvent.ModifierFlags = []
