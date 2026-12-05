@@ -116,6 +116,12 @@ final class LocalBackend {
         let (node, entry) = try await Self.resolveRuntime()
         guard generation == self.generation, !stopping else { return }
         if port == 0 { port = try Self.choosePort() }
+        // A server from a just-quit app holds the port and the T3 home for up
+        // to its 5 s shutdown grace; probing now would reach it, not ours.
+        for _ in 0..<60 where !Self.canListen(port, host: "127.0.0.1") {
+          try await Task.sleep(for: .milliseconds(100))
+        }
+        guard generation == self.generation, !stopping else { return }
         let child = try spawn(node: node, entry: entry)
         await waitForReady(child)
       } catch {
@@ -222,9 +228,9 @@ final class LocalBackend {
       }
       return
     }
-    // SERVER_EXIT_CODE_STATE_DIR_OWNED: another server holds this T3 home, and
-    // restarting cannot help until it stops.
-    if code == 78 {
+    // SERVER_EXIT_CODE_STATE_DIR_OWNED: another server holds this T3 home. It
+    // may be one still shutting down, so retry a few times before giving up.
+    if code == 78, restartAttempt >= 6 {
       phase = .failed(
         "Another T3 Code server is using \(home). Quit it (for example the T3 Code desktop app), or choose another T3 home in Settings → Server.")
       return
