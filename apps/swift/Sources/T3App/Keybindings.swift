@@ -75,6 +75,52 @@ struct Keybinding: Identifiable, Equatable {
     let match = defaults.first { $0.when.flatMap(WhenNode.init(parsing:)) == ownWhen } ?? defaults.first
     return match.map { ($0.key, $0.when) }
   }
+
+  /// KeybindingsSettings.logic.ts `commandLabel`: "sidebar.toggle" reads "Sidebar: Toggle".
+  static func commandLabel(_ command: String) -> String {
+    let named = [
+      "composer.sendAlternate": "Composer: Opposite Queue or Steer Action",
+      "composer.sendBackground": "Composer: Start in Background",
+      "composer.sendAndNewThread": "Composer: Send and Start New Thread",
+      "thread.steerQueuedMessage": "Queue: Send First Queued Message as Steer",
+      "thread.editQueuedMessage": "Queue: Edit Last Queued Message",
+      "thread.copyReference": "Pull Request: Copy Link or Thread ID",
+      // usageShortcuts.ts METRIC_OPTIONS and WINDOW_OPTIONS.
+      "usage.cost": "Usage: Cost",
+      "usage.tokens": "Usage: Tokens",
+      "usage.limits": "Usage: Limits",
+      "usage.period.day": "Usage: Period: Past 24h",
+      "usage.period.week": "Usage: Period: 7 days",
+      "usage.period.month": "Usage: Period: 30 days",
+      "usage.period.quarter": "Usage: Period: 90 days",
+      "view.reopenClosed": "Reopen Closed Tab",
+      "preview.focusUrl": "Preview: Focus URL",
+    ]
+    if let label = named[command] { return label }
+    if command.hasPrefix("script."), command.hasSuffix(".run") {
+      return "Run Script: " + titleCase(String(command.dropFirst("script.".count).dropLast(".run".count)))
+    }
+    return command.split(separator: ".", omittingEmptySubsequences: false).map { titleCase(String($0)) }
+      .joined(separator: ": ")
+  }
+
+  /// `titleCaseCommandSegment`: splits camelCase, dashes, underscores and spaces into capitalized words.
+  private static func titleCase(_ segment: String) -> String {
+    var spaced = ""
+    var previous: Character?
+    for character in segment {
+      if let previous, previous.isASCII, previous.isLowercase || previous.isNumber, character.isASCII,
+        character.isUppercase
+      {
+        spaced.append(" ")
+      }
+      spaced.append(character)
+      previous = character
+    }
+    return spaced.split { $0 == "-" || $0 == "_" || $0.isWhitespace }
+      .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+      .joined(separator: " ")
+  }
 }
 
 /// Settings → Keybindings: every binding, re-recordable and removable.
@@ -86,11 +132,11 @@ struct KeybindingsSettingsView: View {
   var body: some View {
     SettingsSection("Keybindings") {
       if let recording {
-        Text("Press the new shortcut for \(recording.command)… (Esc cancels)").font(Theme.Text.xs).foregroundStyle(Theme.warning)
+        Text("Press the new shortcut for \(Keybinding.commandLabel(recording.command))… (Esc cancels)").font(Theme.Text.xs).foregroundStyle(Theme.warning)
       }
     } content: {
       ForEach(Self.inDefaultOrder(model.keybindings)) { binding in
-        SettingsRow(binding.command, description: binding.when.map { "When \($0)" }) {
+        SettingsRow(Keybinding.commandLabel(binding.command), description: binding.when.map { "When \($0)" }) {
           if binding.isCustom {
             Text("Custom").font(Theme.Text.xxs).foregroundStyle(Theme.mutedForeground)
           }
