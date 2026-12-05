@@ -126,7 +126,9 @@ struct CustomSnoozeSheet: View {
           .fixedSize()
         }
       } else {
+        // The automatic style opens its calendar on Return; the field leaves Return to the Snooze button.
         DatePicker("Wake at", selection: $until, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+          .datePickerStyle(.stepperField)
       }
       HStack {
         Spacer()
@@ -136,6 +138,12 @@ struct CustomSnoozeSheet: View {
     }
     .padding(Zoom.px(20))
     .frame(width: Zoom.px(360))
+    // A focused control can claim Return before the default button sees it.
+    .onKeyPress(.return) {
+      guard wake > Date() else { return .ignored }
+      snooze(wake)
+      return .handled
+    }
   }
 }
 
