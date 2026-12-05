@@ -150,9 +150,182 @@ enum Debug {
     }
   }
 
+  /// `T3_COMMAND_FILE=/path` polls the file, runs each line as a `T3_INPUT` step
+  /// (`kind:value`, plus `wait:seconds`), then empties it, so a script can drive
+  /// the running app step by step. Steps go through the main queue so a menu's
+  /// tracking loop does not stall the reader.
+  @MainActor private static weak var trackedMenu: NSMenu?
+
+  @MainActor static func watchCommandFile() {
+    guard let path = environment["T3_COMMAND_FILE"] else { return }
+    NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
+      let menu = note.object as? NSMenu
+      nonisolated(unsafe) let tracked = menu
+      MainActor.assumeIsolated { trackedMenu = tracked }
+    }
+    // A common-mode timer and run-loop blocks keep firing inside modal panels and
+    // menu tracking, where the main dispatch queue (and so a MainActor task) stalls.
+    let timer = Timer(timeInterval: 0.15, repeats: true) { _ in
+      MainActor.assumeIsolated {
+        if pendingSteps.isEmpty {
+          guard let text = try? String(contentsOfFile: path, encoding: .utf8), !text.isEmpty else { return }
+          try? "".write(toFile: path + ".busy", atomically: false, encoding: .utf8)
+          try? "".write(toFile: path, atomically: false, encoding: .utf8)
+          pendingSteps = text.split(separator: "\n").map(String.init)
+        }
+        guard Date() >= stepsResumeAt, !pendingSteps.isEmpty else { return }
+        let parts = pendingSteps.removeFirst().split(separator: ":", maxSplits: 1).map(String.init)
+        if pendingSteps.isEmpty { try? FileManager.default.removeItem(atPath: path + ".busy") }
+        guard parts.count == 2 else { return }
+        if parts[0] == "wait", let seconds = Double(parts[1]) {
+          stepsResumeAt = Date().addingTimeInterval(seconds)
+        } else {
+          RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { send(kind: parts[0], value: parts[1]) } }
+        }
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+  }
+
+  @MainActor private static var panelURL: URL?
+
+  /// Swaps `NSSavePanel.URL` / `NSOpenPanel.URLs` for the scripted path, once per run.
+  @MainActor private static func overridePanelURL(_ url: URL) {
+    let installed = panelURL != nil
+    panelURL = url
+    guard !installed else { return }
+    if let method = class_getInstanceMethod(NSSavePanel.self, NSSelectorFromString("URL")) {
+      let block: @convention(block) (AnyObject) -> NSURL? = { _ in (MainActor.assumeIsolated { panelURL }) as NSURL? }
+      method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+    if let method = class_getInstanceMethod(NSOpenPanel.self, NSSelectorFromString("URLs")) {
+      let block: @convention(block) (AnyObject) -> NSArray = { _ in (MainActor.assumeIsolated { panelURL.map { [$0] } ?? [] }) as NSArray }
+      method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+  }
+
+  @MainActor private static var pendingSteps: [String] = []
+  @MainActor private static var stepsResumeAt = Date.distantPast
+
+  /// Accessibility elements of `window` with a label, title or value, as
+  /// `role | text | x,y,w,h` in content-view points from the top left.
+  @MainActor private static func accessibilityElements(in window: NSWindow) -> [(text: String, role: String, frame: CGRect, element: NSObject)] {
+    // SwiftUI builds its accessibility tree only once an assistive client asks for it.
+    NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+    NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXManualAccessibility"))
+    var found: [(String, String, CGRect, NSObject)] = []
+    let height = window.contentView?.bounds.height ?? 0
+    func walk(_ element: NSObject, _ depth: Int) {
+      guard depth < 60, let item = element as? NSAccessibilityProtocol else { return }
+      let text = [item.accessibilityLabel(), item.accessibilityTitle(), item.accessibilityValue() as? String]
+        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
+      let screen = item.accessibilityFrame()
+      let local = window.convertFromScreen(screen)
+      let frame = CGRect(x: local.minX, y: height - local.maxY, width: local.width, height: local.height)
+      if !text.isEmpty { found.append((text, item.accessibilityRole()?.rawValue ?? "", frame, element)) }
+      var children = (item.accessibilityChildren() ?? []).compactMap { $0 as? NSObject }
+      if children.isEmpty, let view = element as? NSView { children = view.subviews }
+      for child in children { walk(child, depth + 1) }
+    }
+    if let root = window.contentView?.superview { walk(root, 0) } else { walk(window, 0) }
+    return found
+  }
+
   @MainActor private static func send(kind: String, value: String) {
-    guard let window = NSApplication.shared.windows.first(where: \.isVisible), let view = window.contentView else { return }
-    if kind == "move" {
+    if kind == "app" {
+      // `app:hide`, `app:unhide`, `app:miniaturize`, `app:deminiaturize`, `app:activate`; runs with no window visible.
+      switch value {
+      case "hide": NSApp.hide(nil)
+      case "unhide": NSApp.unhide(nil)
+      case "miniaturize": NSApp.windows.first(where: \.isVisible)?.miniaturize(nil)
+      case "deminiaturize": NSApp.windows.first { $0.isMiniaturized }?.deminiaturize(nil)
+      default: NSApp.activate()
+      }
+      trace("input app \(value)")
+      return
+    }
+    // A modal alert or an attached sheet takes the input, as it would from a real user.
+    let front = NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first(where: \.isVisible)
+    guard let window = NSApp.modalWindow ?? front?.attachedSheet ?? front, let view = window.contentView else { return }
+    if kind == "type" {
+      // Inserts text into the first responder, as typing would (`\n` stays literal).
+      (window.firstResponder as? NSTextInputClient)?.insertText(value, replacementRange: NSRange(location: NSNotFound, length: 0))
+    } else if kind == "ax" {
+      // `ax:/tmp/out.txt` (or `ax:/tmp/out.txt|filter`) writes the accessibility elements.
+      let pieces = value.split(separator: "|", maxSplits: 1).map(String.init)
+      let lines = accessibilityElements(in: window)
+        .filter { pieces.count < 2 || $0.text.localizedCaseInsensitiveContains(pieces[1]) }
+        .map { "\($0.role) | \($0.text.replacingOccurrences(of: "\n", with: " ").prefix(120)) | \(Int($0.frame.midX)),\(Int($0.frame.midY)) \(Int($0.frame.width))x\(Int($0.frame.height))" }
+      try? lines.joined(separator: "\n").write(toFile: pieces[0], atomically: true, encoding: .utf8)
+    } else if kind == "press" {
+      // `press:Label` (or `press:Label#2` for the second match): exact match first, then contains.
+      let pieces = value.split(separator: "#").map(String.init)
+      let index = pieces.count > 1 ? (Int(pieces[1]) ?? 1) - 1 : 0
+      let all = accessibilityElements(in: window)
+      let exact = all.filter { $0.text == pieces[0] }
+      let matches = exact.isEmpty ? all.filter { $0.text.localizedCaseInsensitiveContains(pieces[0]) } : exact
+      guard index < matches.count else { trace("press \(value): no match"); return }
+      let pressed = (matches[index].element as? NSAccessibilityProtocol)?.accessibilityPerformPress() ?? false
+      trace("press \(value) → \(matches[index].role) performed \(pressed)")
+      if !pressed { send(kind: "click", value: "\(matches[index].frame.midX),\(matches[index].frame.midY)") }
+    } else if kind == "menuitem" {
+      // Picks an item in the menu being tracked (context or pop-up menu), searching submenus.
+      func find(_ menu: NSMenu) -> (NSMenu, Int)? {
+        for (index, item) in menu.items.enumerated() {
+          if item.title == value || (item.title.localizedCaseInsensitiveContains(value) && !item.title.isEmpty) { return (menu, index) }
+          if let sub = item.submenu, let hit = find(sub) { return hit }
+        }
+        return nil
+      }
+      guard let menu = trackedMenu else { trace("menuitem \(value): no menu"); return }
+      trace("menu items: \(menu.items.map { $0.title + ($0.submenu.map { " [" + $0.items.map(\.title).joined(separator: ", ") + "]" } ?? "") })")
+      guard let (owner, index) = find(menu) else { trace("menuitem \(value): no match"); menu.cancelTracking(); return }
+      menu.cancelTracking()
+      DispatchQueue.main.async { owner.performActionForItem(at: index) }
+    } else if kind == "rclick" || kind == "dclick" {
+      let xy = value.split(separator: ",").compactMap { Double($0) }
+      guard xy.count == 2 else { return }
+      let point = view.convert(CGPoint(x: xy[0], y: view.isFlipped ? xy[1] : view.bounds.height - xy[1]), to: nil)
+      let types: [NSEvent.EventType] = kind == "rclick" ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp]
+      for (step, type) in types.enumerated() {
+        if let event = NSEvent.mouseEvent(
+          with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: step < 2 ? 1 : 2, pressure: 1)
+        {
+          // `postEvent` routes through the app's queue, the path a real press takes.
+          if environment["T3_POST_CLICKS"] != nil { NSApp.postEvent(event, atStart: false) } else { window.sendEvent(event) }
+        }
+      }
+    } else if kind == "resize" {
+      let size = value.split(separator: "x").compactMap { Double($0) }
+      guard size.count == 2 else { return }
+      window.setFrame(NSRect(origin: window.frame.origin, size: CGSize(width: size[0], height: size[1])), display: true)
+    } else if kind == "panel" {
+      // `panel:/path` ends the modal open panel with OK and makes it report `/path`
+      // (the panel's content is out of process, so its own controls ignore synthetic input).
+      // `panel:cancel` ends it with Cancel.
+      guard NSApp.windows.contains(where: { $0 is NSOpenPanel && $0.isVisible }) else { trace("panel: none open"); return }
+      if value == "cancel" { NSApp.stopModal(withCode: .cancel); return }
+      overridePanelURL(URL(fileURLWithPath: value))
+      NSApp.stopModal(withCode: .OK)
+    } else if kind == "hover" {
+      // Like `move`, but through the window so tracking areas (SwiftUI `onHover`) see it.
+      let xy = value.split(separator: ",").compactMap { Double($0) }
+      guard xy.count == 2 else { return }
+      let point = view.convert(CGPoint(x: xy[0], y: view.isFlipped ? xy[1] : view.bounds.height - xy[1]), to: nil)
+      if let event = NSEvent.mouseEvent(
+        with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)
+      { window.sendEvent(event) }
+    } else if kind == "cursor" {
+      // Moves the real pointer over the window point: SwiftUI hover only follows the real cursor.
+      let xy = value.split(separator: ",").compactMap { Double($0) }
+      guard xy.count == 2 else { return }
+      let local = view.convert(CGPoint(x: xy[0], y: view.isFlipped ? xy[1] : view.bounds.height - xy[1]), to: nil)
+      let global = window.convertPoint(toScreen: local).flippedForCG
+      CGWarpMouseCursorPosition(global)
+      CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: global, mouseButton: .left)?.post(tap: .cghidEventTap)
+    } else if kind == "move" {
       // Tracking areas only see the real cursor, so the view under the point gets the move directly.
       let xy = value.split(separator: ",").compactMap { Double($0) }
       guard xy.count == 2 else { return }
@@ -171,6 +344,13 @@ enum Debug {
         let mods = (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "")
         trace("menu item \(item.title) \(item.keyEquivalent.isEmpty ? "" : mods + item.keyEquivalent.uppercased())")
       }
+    } else if kind == "mainmenu" {
+      // `mainmenu:File/Add Server…` runs a main-menu item as a click on it would.
+      let path = value.split(separator: "/", maxSplits: 1).map(String.init)
+      guard path.count == 2, let menu = NSApp.mainMenu?.items.first(where: { $0.title == path[0] })?.submenu,
+        let index = menu.items.firstIndex(where: { $0.title == path[1] })
+      else { trace("mainmenu \(value): no match"); return }
+      menu.performActionForItem(at: index)
     } else if kind == "focus" {
       // `focus:terminal` or `focus:<anchor>`: the first terminal pane, or the
       // first text field inside a `shortcutAnchor` region (synthetic clicks do not move focus).
@@ -200,6 +380,8 @@ enum Debug {
         "down": (String(UnicodeScalar(NSDownArrowFunctionKey)!), 125), "up": (String(UnicodeScalar(NSUpArrowFunctionKey)!), 126),
         "return": ("\r", 36), "escape": ("\u{1b}", 53), "s": ("s", 1), "x": ("x", 7), "k": ("k", 40),
         "[": ("[", 33), "]": ("]", 30), "=": ("=", 24), "-": ("-", 27), "backspace": ("\u{7f}", 51),
+        "tab": ("\t", 48), "space": (" ", 49), "left": (String(UnicodeScalar(NSLeftArrowFunctionKey)!), 123),
+        "right": (String(UnicodeScalar(NSRightArrowFunctionKey)!), 124), "comma": (",", 43),
       ]
       // Modifier prefixes: `cmd+shift+b`, `alt+up`, `ctrl+r`.
       var modifiers: NSEvent.ModifierFlags = []

@@ -34,6 +34,7 @@ struct T3App: App {
     Debug.applyWindowSize()
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { FrameMeter.shared.start() }
     Debug.scheduleInput()
+    Debug.watchCommandFile()
   }
 
   var body: some Scene {
