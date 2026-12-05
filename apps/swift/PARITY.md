@@ -144,7 +144,19 @@ What `apps/desktop/src` adds around the web UI on macOS, and its Swift equivalen
 
 ## Performance and energy (vs Electron, same data)
 
-- Memory: 48 MB vs 430 MB phys footprint
-- Idle energy impact: 0.01 vs 2.2; wakeups 0–2/s vs ~1,000/s
-- Streaming energy impact: 7.1 (focused) / 2.5 (unfocused) / 0.24 (hidden) vs 8.6 / — / 3.9
-- Thread switching: 1.2 vs 4.0 CPU-s for 20 threads
+Bench of 2026-12-05: both clients on one seeded server (81 threads, a 409-row thread), 1400×900, client processes only; Electron built from this repo. CPU is % of one core, median of 3–5 runs. Method and scripts: `/tmp/bench` notes in the PR.
+
+| Scenario                 | Electron       | Swift                                              |
+| ------------------------ | -------------- | -------------------------------------------------- |
+| Idle, visible            | 2.2% · 892 MB  | 0.13% · 92 MB                                      |
+| Idle, minimized          | 0.17%          | 0.11%                                              |
+| Streaming, visible       | 9.2% · 1020 MB | 4.5% · 109 MB                                      |
+| Streaming, minimized     | 5.8%           | 0.4%                                               |
+| Continuous scroll        | 56% (GPU 37%)  | 16% (GPU 8%)                                       |
+| Thread switch every 2 s  | 9.7%           | 5.8% (viewport-only measuring, resume cache)       |
+| Sidebar/zoom/resize loop | 10.7%          | 12.3%: AppKit/SwiftUI relayout per animation frame |
+| Typing                   | 8.7%           | 5.3%                                               |
+| Cold start               | 1.5 s          | 1.0 s                                              |
+| Peak footprint           | 1.3 GB         | 160 MB                                             |
+
+A locked or sleeping screen counts as hidden (no occlusion event arrives): streaming then costs 0.5% instead of 3.7%.
