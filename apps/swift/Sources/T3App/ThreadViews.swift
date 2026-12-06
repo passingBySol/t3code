@@ -461,14 +461,14 @@ struct ThreadView: View {
       HStack(spacing: Zoom.px(8)) {
         RowView(row: row)
           .onTapGesture { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
-          .help("Click to see this turn's changes")
+          .rowHelp("Click to see this turn's changes")
         Spacer(minLength: 0)
         Menu { checkpointMenu(checkpointId, title: row.title) } label: {
           Label("Restore", systemImage: "clock.arrow.circlepath")
         }
         .menuStyle(.button).buttonStyle(.borderless).fixedSize()
         .font(.scaled(12)).foregroundStyle(Theme.mutedForeground)
-        .help("Show this turn's changes or roll back to it")
+        .rowHelp("Show this turn's changes or roll back to it")
       }
       .contextMenu { checkpointMenu(checkpointId, title: row.title) }
     } else if row.kind == .divider {
@@ -1287,6 +1287,8 @@ private struct HoverableRow<Content: View>: View {
   @ViewBuilder let content: (Bool) -> Content
 
   var body: some View {
-    content(state.hovered).environment(\.transcriptSelectable, state.selectable)
+    content(state.hovered)
+      .environment(\.transcriptSelectable, state.selectable)
+      .environment(\.transcriptRowHovered, state.hovered)
   }
 }

@@ -28,7 +28,7 @@ struct MarkdownCodeBlock: View {
           .buttonStyle(.borderless)
           .font(.scaled(11))
           .frame(width: Zoom.px(22), height: Zoom.px(22))
-          .help(copied ? "Copied" : "Copy code")
+          .rowHelp(copied ? "Copied" : "Copy code")
       }
       .foregroundStyle(Theme.foreground.opacity(0.72))
       .padding(.leading, Zoom.px(12))

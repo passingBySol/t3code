@@ -123,6 +123,23 @@ extension EnvironmentValues {
   /// front AppKit re-walks all of them on every scrolled frame. The transcript
   /// turns selection on only for the row under the pointer.
   @Entry var transcriptSelectable = true
+  /// Whether the pointer is over this transcript row; outside the transcript, always.
+  @Entry var transcriptRowHovered = true
+}
+
+/// A tooltip registered only while the pointer is over the row. Every view
+/// with a tooltip costs AppKit a synchronous WindowServer query on each
+/// scrolled frame, and a tooltip only shows under the pointer anyway.
+private struct RowHelp: ViewModifier {
+  @Environment(\.transcriptRowHovered) private var hovered
+  let text: String
+  func body(content: Content) -> some View {
+    if hovered { content.help(text) } else { content }
+  }
+}
+
+extension View {
+  func rowHelp(_ text: String) -> some View { modifier(RowHelp(text: text)) }
 }
 
 private struct SelectableInTranscript: ViewModifier {

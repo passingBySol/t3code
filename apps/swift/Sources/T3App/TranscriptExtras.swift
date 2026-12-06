@@ -30,7 +30,7 @@ struct SystemDividerRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(actionLabel ?? label)
+        .rowHelp(actionLabel ?? label)
         .accessibilityLabel(actionLabel ?? label)
         .layoutPriority(1)
       } else {
@@ -93,7 +93,7 @@ struct MessageActionsBar: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Theme.mutedForeground)
-        .help(action.label)
+        .rowHelp(action.label)
         .accessibilityLabel(action.label)
       }
     }
