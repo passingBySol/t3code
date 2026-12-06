@@ -373,7 +373,8 @@ struct MailThreadRow: View, Equatable {
     // A selected row is accent-filled, so its text and dot turn white.
     let muted: Color = selected ? .white.opacity(0.85) : .secondary
     HStack(alignment: .top, spacing: Zoom.px(6)) {
-      dot(selected: selected).frame(width: Zoom.px(10), height: Zoom.px(16))
+      // A fixed gutter, so titles line up whether or not a row has a dot.
+      Color.clear.frame(width: Zoom.px(10), height: Zoom.px(16)).overlay { dot(selected: selected) }
       VStack(alignment: .leading, spacing: Zoom.px(2)) {
         HStack(alignment: .firstTextBaseline, spacing: Zoom.px(6)) {
           Text(thread.title).font(.scaled(13, weight: .semibold)).lineLimit(1)
