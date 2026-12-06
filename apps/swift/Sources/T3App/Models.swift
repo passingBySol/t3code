@@ -726,7 +726,7 @@ final class AppModel {
     }
   }
 
-  @ObservationIgnored private var promptCache: [String: [String]] = [:]
+  @ObservationIgnored private var promptCache: [String: (prompts: [String], at: Date)] = [:]
 
   /// The composer's `@`, `$`, `/` and past-prompt sources for a project (and
   /// the thread's worktree, where its files live).
@@ -753,10 +753,12 @@ final class AppModel {
       },
       recentPrompts: { [weak self] in
         guard let self, let connection = self.connection, let projectId else { return [] }
-        if let cached = self.promptCache[projectId] { return cached }
-        let result = try? await connection.call("orchestration.listRecentPrompts", payload: ["projectId": .string(projectId)])
-        let prompts = (result?["prompts"]?.array ?? []).compactMap(\.string)
-        self.promptCache[projectId] = prompts
+        // The web's query: stale after a minute; a failed fetch is not cached.
+        if let cached = self.promptCache[projectId], Date().timeIntervalSince(cached.at) < 60 { return cached.prompts }
+        guard let result = try? await connection.call("orchestration.listRecentPrompts", payload: ["projectId": .string(projectId)])
+        else { return self.promptCache[projectId]?.prompts ?? [] }
+        let prompts = (result["prompts"]?.array ?? []).compactMap(\.string)
+        self.promptCache[projectId] = (prompts, Date())
         return prompts
       })
   }

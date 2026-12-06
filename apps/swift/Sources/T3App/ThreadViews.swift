@@ -198,6 +198,9 @@ struct ThreadView: View {
           ComposerView(
             settings: model.settings, providers: providers, running: model.running, handoffFrom: model.handoffFrom,
             assist: assist,
+            threadPrompts: model.rows.suffix(40).reversed().filter { $0.kind == .user }.map {
+              $0.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            },
             onSend: { text, images, delivery in await model.send(text, images: images, delivery: delivery) },
             onStop: { Task { await model.interrupt() } },
             onModelSelection: { selection in Task { await model.setModelSelection(selection) } },

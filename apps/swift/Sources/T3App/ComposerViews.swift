@@ -18,6 +18,9 @@ struct ComposerView: View {
   /// The last run's model selection, for the pending context handoff divider.
   var handoffFrom: JSON? = nil
   var assist = ComposerAssist()
+  /// This thread's recent prompts, newest first: the project list is fetched
+  /// at most once a minute and misses what was just sent.
+  var threadPrompts: [String] = []
   /// Answers false when nothing was sent; the composer then gets the prompt back.
   let onSend: (String, [ImageDraft], ThreadCommands.Delivery) async -> Bool
   /// A draft's `composer.sendBackground`: start the thread, stay on a new draft.
@@ -35,7 +38,7 @@ struct ComposerView: View {
   @Environment(\.colorScheme) private var colorScheme
   @FocusState private var focused: Bool
   @State private var selected = 0
-  @State private var corpus: [String] = []
+  @State private var projectPrompts: [String] = []
   @State private var showingHistory = false
   @State private var historyQuery = ""
   @State private var stash = PromptStash()
@@ -44,6 +47,12 @@ struct ComposerView: View {
   @Environment(\.environmentConnected) private var connected
 
   static let placeholder = "Ask anything, @tag files/folders, $use skills, or / for commands"
+
+  /// composerPromptSuggestions.ts `buildPromptSuggestionCorpus`: past prompts, newest first, each once.
+  private var corpus: [String] {
+    var seen = Set<String>()
+    return (threadPrompts + projectPrompts).filter { !$0.isEmpty && seen.insert($0).inserted }
+  }
 
   private var completion: String? {
     ComposerTokens.activeToken(draft) == nil ? ComposerTokens.completion(corpus, typed: draft) : nil
@@ -73,9 +82,6 @@ struct ComposerView: View {
       VStack(alignment: .leading, spacing: Zoom.px(12)) {
         if !images.isEmpty || rejected != nil { attachmentStrip }
         editor
-        if let completion {
-          Text("Tab: …\(completion)").font(Theme.Text.xs).foregroundStyle(.tertiary).lineLimit(1)
-        }
       }
       .padding(.horizontal, Zoom.px(16))
       .padding(.top, Zoom.px(16))
@@ -177,7 +183,7 @@ struct ComposerView: View {
       // The stored composer holds this box through its own `@State`.
       latest.composer = nil
     }
-    .task { corpus = await assist.recentPrompts() }
+    .task(id: focused) { if focused { projectPrompts = await assist.recentPrompts() } }
     .onAppear(perform: takeInbox)
     .onReceive(NotificationCenter.default.publisher(for: .composerInbox)) { _ in takeInbox() }
     .task { if let connection { await stash.run(connection) } }
@@ -207,6 +213,25 @@ struct ComposerView: View {
   }
 
   private var editor: some View {
+    ZStack(alignment: .topLeading) {
+      // ComposerPromptEditor's inline completion: the rest of a past prompt
+      // as ghost text after the draft. The draft is laid out invisibly
+      // underneath so the ghost starts where the typed text ends and wraps
+      // with it, and the field grows to fit it.
+      if focused, let completion {
+        (Text(draft).foregroundColor(.clear) + Text(completion).foregroundColor(Theme.mutedForeground))
+          .font(Theme.Text.base)
+          .lineSpacing(Zoom.px(5))
+          .lineLimit(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
+      field
+    }
+  }
+
+  private var field: some View {
     // macOS draws a TextField prompt in the primary color, so the placeholder is an overlay.
     TextField("Message", text: $draft, prompt: Text(""), axis: .vertical)
       .textFieldStyle(.plain)
