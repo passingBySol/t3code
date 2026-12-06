@@ -145,7 +145,9 @@ describe("orchestration V2 wire projection", () => {
 
     const shell = threadShellFromProjection(projection);
 
-    expect(shell.latestVisibleMessage).toBeNull();
+    // The preview carries a capped excerpt, never the full transcript body.
+    expect(shell.latestVisibleMessage?.id).toBe(MessageId.make("message-shell-budget"));
+    expect(shell.latestVisibleMessage?.text).toBe(`${"x".repeat(200)}…`);
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);
   });
 

@@ -1105,6 +1105,264 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
   return { projectId, activeThreadId, forkThreadId, otherThreadId };
 });
 
+const seedPreviewThread = Effect.fn("test.seedPreviewThread")(function* (suffix: string) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  const threadId = ThreadId.make(`thread:${suffix}`);
+  const runId = RunId.make(`run:${suffix}`);
+  const rootNodeId = NodeId.make(`node:${suffix}`);
+  yield* store.apply({
+    id: EventId.make(`event:${suffix}:thread-created`),
+    type: "thread.created",
+    threadId,
+    occurredAt: now,
+    payload: {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: ProjectId.make(`project:${suffix}`),
+      title: "Preview thread",
+      providerInstanceId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    },
+  });
+  yield* store.apply({
+    id: EventId.make(`event:${suffix}:run-created`),
+    type: "run.created",
+    threadId,
+    runId,
+    nodeId: rootNodeId,
+    driver,
+    providerInstanceId,
+    occurredAt: now,
+    payload: {
+      id: runId,
+      threadId,
+      ordinal: 1,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make(`message:${suffix}:user`),
+      rootNodeId,
+      activeAttemptId: null,
+      status: "running",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+    },
+  });
+  return { threadId, runId, rootNodeId, now };
+});
+
+const applyAssistantMessage = Effect.fn("test.applyAssistantMessage")(function* (input: {
+  readonly threadId: ThreadId;
+  readonly runId: RunId | null;
+  readonly id: string;
+  readonly text: string;
+  readonly streaming: boolean;
+  readonly at: DateTime.Utc;
+}) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  yield* store.apply({
+    id: EventId.make(`event:${input.id}`),
+    type: "message.updated",
+    threadId: input.threadId,
+    occurredAt: input.at,
+    payload: {
+      createdBy: "agent",
+      creationSource: "provider",
+      id: MessageId.make(input.id),
+      threadId: input.threadId,
+      runId: input.runId,
+      nodeId: null,
+      role: "assistant",
+      text: input.text,
+      attachments: [],
+      streaming: input.streaming,
+      createdAt: input.at,
+      updatedAt: input.at,
+    },
+  });
+});
+
+// Both read paths (snapshot list and single-thread) must agree, so the test
+// reads both and returns the shared preview.
+const readVisiblePreview = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const direct = yield* store.getThreadShell(threadId);
+  const listed = (yield* store.getShellSnapshot()).threads.find((row) => row.id === threadId);
+  assert.deepEqual(direct?.latestVisibleMessage ?? null, listed?.latestVisibleMessage ?? null);
+  return direct?.latestVisibleMessage ?? null;
+});
+
+it.effect.each([
+  ["memory", ProjectionStore.layerMemory],
+  ["SQL", layerTest],
+] as const)("%s shells preview the latest completed assistant message", ([, layer]) =>
+  Effect.gen(function* () {
+    const { threadId, runId, now } = yield* seedPreviewThread("preview-latest");
+    assert.equal(yield* readVisiblePreview(threadId), null);
+
+    const firstAt = DateTime.add(now, { seconds: 1 });
+    yield* applyAssistantMessage({
+      threadId,
+      runId,
+      id: "message:preview-latest:first",
+      text: "First answer",
+      streaming: false,
+      at: firstAt,
+    });
+    const first = yield* readVisiblePreview(threadId);
+    assert.equal(first?.id, MessageId.make("message:preview-latest:first"));
+    assert.equal(first?.role, "assistant");
+    assert.equal(first?.text, "First answer");
+    assert.deepEqual(first?.updatedAt, firstAt);
+
+    const secondAt = DateTime.add(now, { seconds: 2 });
+    yield* applyAssistantMessage({
+      threadId,
+      runId,
+      id: "message:preview-latest:second",
+      text: "Second answer",
+      streaming: false,
+      at: secondAt,
+    });
+    const second = yield* readVisiblePreview(threadId);
+    assert.equal(second?.id, MessageId.make("message:preview-latest:second"));
+    assert.equal(second?.text, "Second answer");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  ["memory", ProjectionStore.layerMemory],
+  ["SQL", layerTest],
+] as const)("%s collapses whitespace and truncates the preview to 200 characters", ([, layer]) =>
+  Effect.gen(function* () {
+    const { threadId, runId, now } = yield* seedPreviewThread("preview-truncate");
+    yield* applyAssistantMessage({
+      threadId,
+      runId,
+      id: "message:preview-truncate:long",
+      text: `Hello\n\n  world  ${"x".repeat(300)}`,
+      streaming: false,
+      at: DateTime.add(now, { seconds: 1 }),
+    });
+    const preview = yield* readVisiblePreview(threadId);
+    assert.equal(preview?.text, `Hello world ${"x".repeat(188)}…`);
+    assert.equal([...(preview?.text ?? "")].length, 201);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  ["memory", ProjectionStore.layerMemory],
+  ["SQL", layerTest],
+] as const)("%s keeps the preview fixed while an assistant message streams", ([, layer]) =>
+  Effect.gen(function* () {
+    const { threadId, runId, now } = yield* seedPreviewThread("preview-streaming");
+    yield* applyAssistantMessage({
+      threadId,
+      runId,
+      id: "message:preview-streaming:done",
+      text: "Completed answer",
+      streaming: false,
+      at: DateTime.add(now, { seconds: 1 }),
+    });
+
+    for (const [index, delta] of ["Thi", "Think", "Thinking stil"].entries()) {
+      yield* applyAssistantMessage({
+        threadId,
+        runId,
+        id: "message:preview-streaming:live",
+        text: delta,
+        streaming: true,
+        at: DateTime.add(now, { seconds: 2 + index }),
+      });
+      const during = yield* readVisiblePreview(threadId);
+      assert.equal(during?.id, MessageId.make("message:preview-streaming:done"));
+      assert.equal(during?.text, "Completed answer");
+    }
+
+    yield* applyAssistantMessage({
+      threadId,
+      runId,
+      id: "message:preview-streaming:live",
+      text: "Thinking still, now finished",
+      streaming: false,
+      at: DateTime.add(now, { seconds: 10 }),
+    });
+    const after = yield* readVisiblePreview(threadId);
+    assert.equal(after?.id, MessageId.make("message:preview-streaming:live"));
+    assert.equal(after?.text, "Thinking still, now finished");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  ["memory", ProjectionStore.layerMemory],
+  ["SQL", layerTest],
+] as const)("%s drops a rolled-back assistant message from the preview", ([, layer]) =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId, runId, rootNodeId, now } = yield* seedPreviewThread("preview-revert");
+    yield* applyAssistantMessage({
+      threadId,
+      runId,
+      id: "message:preview-revert:answer",
+      text: "Soon to be reverted",
+      streaming: false,
+      at: DateTime.add(now, { seconds: 1 }),
+    });
+    assert.equal(
+      (yield* readVisiblePreview(threadId))?.id,
+      MessageId.make("message:preview-revert:answer"),
+    );
+
+    const revertedAt = DateTime.add(now, { seconds: 2 });
+    yield* store.apply({
+      id: EventId.make("event:preview-revert:run-rolled-back"),
+      type: "run.updated",
+      threadId,
+      runId,
+      nodeId: rootNodeId,
+      driver,
+      occurredAt: revertedAt,
+      payload: {
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make("message:preview-revert:user"),
+        rootNodeId,
+        activeAttemptId: null,
+        status: "rolled_back",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: revertedAt,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    });
+    assert.equal(yield* readVisiblePreview(threadId), null);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect.each([
   ["memory", ProjectionStore.layerMemory],
   ["SQL", layerTest],
