@@ -11,6 +11,8 @@ extension ClientSettings {
   static var confirmThreadArchive: Bool { UserDefaults.standard.object(forKey: "confirmThreadArchive") as? Bool ?? false }
   static var confirmThreadDelete: Bool { UserDefaults.standard.object(forKey: "confirmThreadDelete") as? Bool ?? true }
   static var confirmThreadUnpin: Bool { UserDefaults.standard.object(forKey: "confirmThreadUnpin") as? Bool ?? false }
+  /// 0 (the default) snaps panels open and closed, as the web does.
+  static var panelAnimationDurationMs: Int { UserDefaults.standard.integer(forKey: "panelAnimationDurationMs") }
   static var pullRequestLinksOpenInApp: Bool {
     UserDefaults.standard.object(forKey: "pullRequestLinksOpenInApp") as? Bool ?? true
   }
@@ -109,6 +111,7 @@ struct GeneralSettingsView: View {
 /// Appearance → Interface: the per-Mac layout options.
 struct ClientInterfaceSettingsSection: View {
   private let themes = ThemeStore.shared
+  @AppStorage("panelAnimationDurationMs") private var panelAnimationMs = 0
 
   var body: some View {
     SettingsSection("Interface") {
@@ -119,6 +122,18 @@ struct ClientInterfaceSettingsSection: View {
           Text("Full").tag("full")
         }
         .settingsPicker()
+      }
+    }
+    SettingsSection("Motion") {
+      SettingsRow("Panel animations", description: "Set how fast panels open and close.") {
+        HStack(spacing: 10) {
+          Text("\(panelAnimationMs) ms").font(Theme.Text.xs.monospacedDigit()).frame(minWidth: 52)
+          Slider(
+            value: Binding(get: { Double(panelAnimationMs) }, set: { panelAnimationMs = Int($0) }), in: 0...400, step: 25
+          )
+          .frame(width: 180)
+          .accessibilityLabel("Panel animation duration")
+        }
       }
     }
   }

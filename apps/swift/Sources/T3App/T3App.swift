@@ -191,11 +191,14 @@ struct RootView: View {
     return handlers
   }
 
-  /// A bare assignment snaps; the web slides the sidebar.
+  /// Snaps unless Settings → Appearance → Panel animations sets a duration,
+  /// as the web does; every frame of a slide lays out the whole pane.
   private func toggleSidebar() {
-    // The web slides the sidebar in 200ms, linear; the default spring runs
-    // twice as long, and every frame lays out the whole pane.
-    withAnimation(.linear(duration: 0.2)) { columns = columns == .detailOnly ? .all : .detailOnly }
+    let ms = ClientSettings.panelAnimationDurationMs
+    let animated = ms > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    withAnimation(animated ? .easeOut(duration: Double(ms) / 1000) : nil) {
+      columns = columns == .detailOnly ? .all : .detailOnly
+    }
   }
 
   var body: some View {

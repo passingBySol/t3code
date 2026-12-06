@@ -144,19 +144,21 @@ What `apps/desktop/src` adds around the web UI on macOS, and its Swift equivalen
 
 ## Performance and energy (vs Electron, same data)
 
-Bench of 2026-12-05: both clients on one seeded server (81 threads, a 409-row thread), 1400×900, client processes only; Electron built from this repo. CPU is % of one core, median of 3–5 runs. Method and scripts: `/tmp/bench` notes in the PR.
+Bench of 2026-12-06: both clients on one seeded server (81 threads, a 409-row thread), 1400×900, client processes only; Electron built from this repo. CPU is % of one core; Electron is the median of 3–5 runs, Swift the latest run (repeat runs agree within ~0.5 points). Method and scripts: `/tmp/bench` notes in the PR.
 
-| Scenario                 | Electron       | Swift                                              |
-| ------------------------ | -------------- | -------------------------------------------------- |
-| Idle, visible            | 2.2% · 892 MB  | 0.13% · 92 MB                                      |
-| Idle, minimized          | 0.17%          | 0.11%                                              |
-| Streaming, visible       | 9.2% · 1020 MB | 4.5% · 109 MB                                      |
-| Streaming, minimized     | 5.8%           | 0.4%                                               |
-| Continuous scroll        | 56% (GPU 37%)  | 16% (GPU 8%)                                       |
-| Thread switch every 2 s  | 9.7%           | 5.8% (viewport-only measuring, resume cache)       |
-| Sidebar/zoom/resize loop | 10.7%          | 12.3%: AppKit/SwiftUI relayout per animation frame |
-| Typing                   | 8.7%           | 5.3%                                               |
-| Cold start               | 1.5 s          | 1.0 s                                              |
-| Peak footprint           | 1.3 GB         | 160 MB                                             |
+| Scenario                 | Electron       | Swift         |
+| ------------------------ | -------------- | ------------- |
+| Idle, visible            | 2.2% · 892 MB  | 0.14% · 68 MB |
+| Idle, minimized          | 0.17%          | 0.15%         |
+| Streaming, visible       | 9.2% · 1020 MB | 3.7% · 120 MB |
+| Streaming, minimized     | 5.8%           | 0.4%          |
+| Continuous scroll        | 56% (GPU 37%)  | 14% (GPU 4%)  |
+| Thread switch every 2 s  | 9.7%           | 4.8%          |
+| Sidebar/zoom/resize loop | 10.7%          | 6.1%          |
+| Typing                   | 8.7%           | 6.6%          |
+| Cold start               | 1.5 s          | 1.0 s         |
+| Peak footprint           | 1.3 GB         | 330 MB        |
+
+Panels snap by default, as on the web (`panelAnimationDurationMs` 0); a 200 ms sidebar slide costs about 3× the CPU of a snap, because every frame lays out the whole pane. WindowServer load swings 8–26% with whatever else is on screen, so it is left out.
 
 A locked or sleeping screen counts as hidden (no occlusion event arrives): streaming then costs 0.5% instead of 3.7%.
