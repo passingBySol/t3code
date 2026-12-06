@@ -302,7 +302,6 @@ struct RootView: View {
       ).id(model.key + thread.threadId)
     } else if let projectId = model.draftProjectId {
       DraftView(model: model, projectId: projectId, serverLabel: state.environments.count > 1 ? state.label(model) : nil)
-        .workspaceHeader {}
     } else {
       ContentUnavailableView(
         "No thread selected", systemImage: "bubble.left.and.text.bubble.right",

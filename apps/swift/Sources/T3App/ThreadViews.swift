@@ -719,55 +719,65 @@ struct DraftView: View {
   let projectId: String
   /// The server the thread starts on, when there are several.
   var serverLabel: String?
+  @State private var showingDetails = true
+  @State private var showingDetailsPopover = false
+  @State private var canvasSize = CGSize.zero
+  @AppStorage("preferredEditor") private var preferredEditor = ""
+
+  private var canvas: ChatCanvasMetrics {
+    ChatCanvasMetrics(
+      detailsOpen: showingDetails, height: canvasSize.height,
+      maxContentWidth: ThemeStore.shared.chatContentMaxWidth, zoom: Zoom.shared.factor)
+  }
+  private var detailsInline: Bool { canvas.detailsCardInline(width: canvasSize.width) }
+  private var lane: (x: CGFloat, width: CGFloat) { canvas.lane(width: canvasSize.width) }
+
+  private var projectTitle: String { model.project(projectId)?["title"]?.string ?? "project" }
+  private var editors: [String] { model.config["availableEditors"]?.array?.compactMap(\.string) ?? [] }
+  private var editor: String? {
+    editors.contains(preferredEditor) ? preferredEditor : editors.first { $0 != "file-manager" } ?? editors.first
+  }
 
   var body: some View {
     // `project(_:)` reads the unobserved shell; `sections` changes with it, so a
     // project added just before this draft opened shows its title once it lands.
     let _ = model.sections
-    VStack(spacing: 0) {
-      ContentUnavailableView(
-        "New thread", systemImage: "square.and.pencil",
-        description: Text(
-          "in \(model.project(projectId)?["title"]?.string ?? "project")" + (serverLabel.map { " on \($0)" } ?? "")))
-      HStack(spacing: Zoom.px(10)) {
-        Picker("Workspace", selection: $model.draftUsesWorktree) {
-          Text("Project folder").tag(false)
-          Text("New worktree").tag(true)
-        }
-        .pickerStyle(.segmented)
-        .fixedSize()
-        .disabled(model.draftBranches.isEmpty)
-        if model.draftUsesWorktree, !model.draftBranches.isEmpty {
-          Picker("from", selection: Binding(get: { model.draftBaseRef ?? "" }, set: { model.draftBaseRef = $0 })) {
-            ForEach(model.draftBranches, id: \.self) { Text($0).tag($0) }
-          }
-          .fixedSize()
-          .shortcutAnchor("composer.branch")
-        }
-        Spacer()
+    // ChatView's draft hero: the headline sits on the composer, both centered in the pane.
+    VStack(spacing: Zoom.px(16)) {
+      (Text("What should we build in ") + Text(projectTitle).fontWeight(.medium) + Text("?"))
+        .font(.scaled(30)).tracking(-0.5).foregroundStyle(Theme.foreground)
+        .multilineTextAlignment(.center).lineLimit(2)
+      VStack(spacing: 0) {
+        composer
+        if !model.draftBranches.isEmpty { branchStrip }
       }
-      .controlSize(.small)
-      .padding(.horizontal, Zoom.px(12))
-      .padding(.bottom, Zoom.px(8))
-      Divider()
-      ComposerView(
-        settings: model.draftSettings, providers: model.providers, running: false,
-        assist: model.composerAssist(projectId: projectId, cwd: nil),
-        onSend: { text, images, _ in await model.launchDraft(text: text, images: images) },
-        onSendBackground: { text, images in
-          let (settings, worktree) = (model.draftSettings, model.draftUsesWorktree)
-          guard await model.launchDraft(text: text, images: images) else { return false }
-          model.startDraft(projectId: projectId)
-          model.draftSettings = settings
-          model.draftUsesWorktree = worktree
-          return true
-        },
-        onStop: {},
-        onModelSelection: { model.draftSettings.modelSelection = $0 },
-        onRuntimeMode: { model.draftSettings.runtimeMode = $0 },
-        onInteractionMode: { model.draftSettings.interactionMode = $0 })
     }
+    // The thread view's lane, clear of the details card; the composer overhangs it by 16.
+    .frame(width: lane.width + 2 * Zoom.px(16))
+    .padding(.leading, max(0, lane.x - Zoom.px(16)))
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
+    .overlay(alignment: .topTrailing) {
+      if showingDetails, detailsInline { details.padding(Zoom.px(12)) }
+    }
+    .background(Theme.background)
     .navigationTitle("New thread")
+    .workspaceHeader {
+      HStack(spacing: Zoom.px(10)) {
+        Text(projectTitle).foregroundStyle(Theme.mutedForeground)
+        Text("/").foregroundStyle(Theme.mutedForeground.opacity(0.6))
+        Text("New thread").fontWeight(.medium).foregroundStyle(Theme.foreground)
+      }
+      .font(.scaled(14))
+      .lineLimit(1)
+    } trailing: {
+      PanelToggle(icon: "sidebar.right", on: detailsInline ? showingDetails : showingDetailsPopover) {
+        if detailsInline { showingDetails.toggle() } else { showingDetailsPopover.toggle() }
+      }
+      .help("Toggle thread details")
+      .accessibilityLabel("Thread details")
+      .popover(isPresented: $showingDetailsPopover, arrowEdge: .bottom) { details }
+    }
     .shortcutHandlers([
       "composer.workspace": {
         guard !model.draftBranches.isEmpty else { return false }
@@ -776,6 +786,80 @@ struct DraftView: View {
       },
       "composer.branch": { Shortcuts.shared.click("composer.branch") },
     ])
+  }
+
+  private var composer: some View {
+    ComposerView(
+      settings: model.draftSettings, providers: model.providers, running: false,
+      assist: model.composerAssist(projectId: projectId, cwd: nil),
+      onSend: { text, images, _ in await model.launchDraft(text: text, images: images) },
+      onSendBackground: { text, images in
+        let (settings, worktree) = (model.draftSettings, model.draftUsesWorktree)
+        guard await model.launchDraft(text: text, images: images) else { return false }
+        model.startDraft(projectId: projectId)
+        model.draftSettings = settings
+        model.draftUsesWorktree = worktree
+        return true
+      },
+      onStop: {},
+      onModelSelection: { model.draftSettings.modelSelection = $0 },
+      onRuntimeMode: { model.draftSettings.runtimeMode = $0 },
+      onInteractionMode: { model.draftSettings.interactionMode = $0 })
+  }
+
+  /// BranchToolbar.tsx under the composer: where the thread runs, and the
+  /// branch a new worktree starts from.
+  private var branchStrip: some View {
+    HStack(spacing: Zoom.px(12)) {
+      Menu {
+        Picker("Workspace", selection: $model.draftUsesWorktree) {
+          Label("Local checkout", systemImage: "folder").tag(false)
+          Label("New worktree", systemImage: "arrow.triangle.branch").tag(true)
+        }
+        .pickerStyle(.inline)
+      } label: {
+        Label(
+          model.draftUsesWorktree ? "New worktree" : "Local checkout",
+          systemImage: model.draftUsesWorktree ? "arrow.triangle.branch" : "folder")
+      }
+      Spacer(minLength: 0)
+      if model.draftUsesWorktree {
+        Menu {
+          Picker("From branch", selection: Binding(get: { model.draftBaseRef ?? "" }, set: { model.draftBaseRef = $0 })) {
+            ForEach(model.draftBranches, id: \.self) { Text($0).tag($0) }
+          }
+          .pickerStyle(.inline)
+        } label: {
+          Label(model.draftBaseRef ?? "Branch", systemImage: "arrow.triangle.branch")
+        }
+        .shortcutAnchor("composer.branch")
+      }
+    }
+    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.visible).fixedSize(horizontal: false, vertical: true)
+    .font(.scaled(12)).foregroundStyle(Theme.mutedForeground)
+    .padding(.horizontal, Zoom.px(28))
+    .padding(.top, Zoom.px(8))
+  }
+
+  /// The draft's details card: where the thread will run.
+  private var details: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      DetailsRow(icon: "laptopcomputer", title: serverLabel ?? model.label)
+      if let cwd = model.project(projectId)?["workspaceRoot"]?.string, let editor {
+        DetailsRow(icon: "arrow.up.forward.app", title: "Open in \(ThreadDetailsPanel.editorLabel(editor))") {
+          model.openInEditor(cwd: cwd, editor: editor)
+        } menu: {
+          ForEach(editors, id: \.self) { id in
+            Button(ThreadDetailsPanel.editorLabel(id)) { preferredEditor = id }
+          }
+        }
+      }
+    }
+    .padding(Zoom.px(8))
+    .frame(width: ThreadDetailsPanel.width)
+    .background(Theme.card, in: RoundedRectangle(cornerRadius: Zoom.px(24)))
+    .overlay { RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1) }
+    .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
   }
 }
 

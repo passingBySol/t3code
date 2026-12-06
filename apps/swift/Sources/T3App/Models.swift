@@ -512,6 +512,10 @@ final class AppModel {
       newProjectsRoot: config["newProjectsRoot"]?.string)
   }
 
+  func openInEditor(cwd: String, editor: String) {
+    Task { try? await connection?.call("shell.openInEditor", payload: ["cwd": .string(cwd), "editor": .string(editor)]) }
+  }
+
   private func loadDraftBranches(projectId: String) async {
     guard let connection, let root = project(projectId)?["workspaceRoot"]?.string else { return }
     let result = try? await connection.call(
