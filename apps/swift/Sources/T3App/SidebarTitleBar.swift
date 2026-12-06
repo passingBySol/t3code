@@ -6,10 +6,12 @@ import SwiftUI
 /// Electron's `hiddenInset` window.
 struct SidebarTitleBar: View {
   let toggle: () -> Void
+  /// The two-tier layout's narrow source column leaves the wordmark out, as Mail does.
+  var brand = true
 
   var body: some View {
     HStack(spacing: Zoom.px(12)) {
-      SidebarBrand()
+      if brand { SidebarBrand() }
       Spacer(minLength: 0)
       SidebarToggleButton(open: true, action: toggle)
     }

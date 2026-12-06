@@ -176,6 +176,9 @@ struct ProjectSection: Identifiable, Equatable {
   let settled: [ThreadRow]
 
   var threadCount: Int { pinned.count + working.count + active.count + snoozed.count + settled.count }
+  /// Threads not snoozed or settled: what the project's count and smart lists show.
+  var open: [ThreadRow] { pinned + working + active }
+  var everyThread: [ThreadRow] { open + snoozed + settled }
 }
 
 extension ProjectSection {
@@ -220,6 +223,11 @@ struct ThreadRow: Identifiable, Equatable {
   /// For "Fork to": a thread without a run has nothing to carry over.
   let hasRun: Bool
   let modelSelection: JSON
+  /// The shell's `latestVisibleMessage`: the latest finished agent message, cut short by the server.
+  let preview: String?
+
+  var needsAttention: Bool { status == "approval" || status == "input" }
+  var running: Bool { status == "working" }
 
   init(_ thread: JSON, environment: String, subagents: Int = 0) {
     self.subagents = subagents
@@ -237,6 +245,14 @@ struct ThreadRow: Identifiable, Equatable {
     worktreePath = thread["worktreePath"]?.string
     hasRun = thread["latestRunId"].map { !$0.isNull } ?? false
     modelSelection = thread["modelSelection"] ?? .null
+    preview = thread["latestVisibleMessage"]?["text"]?.string.map(Self.plain)
+  }
+
+  /// A preview reads as prose: link text without its URL, no emphasis or code marks.
+  static func plain(_ markdown: String) -> String {
+    markdown
+      .replacing(#/\[([^\]]*)\]\([^)]*\)?/#) { String($0.output.1) }
+      .replacing(#/\*\*|__|`|^#+ /#, with: "")
   }
 }
 

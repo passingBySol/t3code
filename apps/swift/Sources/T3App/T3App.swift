@@ -114,7 +114,10 @@ struct RootView: View {
   @State private var settingsProject: String?
   /// The server and thread open when Settings opened; pairing a server there selects the new one.
   @State private var beforeSettings: (key: String?, tag: String?)?
+  /// Tier visibility, kept across launches: 0 shows both lists, 1 the thread list only, 2 neither.
+  @AppStorage("sidebar.hiddenTiers") private var hiddenTiers = 0
   @State private var columns = NavigationSplitViewVisibility.all
+  @State private var settingsColumns = NavigationSplitViewVisibility.all
 
   /// Window-wide commands (AppSidebarLayout.tsx, _chat.tsx, Sidebar.tsx, CommandPalette.tsx).
   private func handlers(_ model: AppModel) -> [String: () -> Bool] {
@@ -193,13 +196,61 @@ struct RootView: View {
 
   /// Snaps unless Settings → Appearance → Panel animations sets a duration,
   /// as the web does; every frame of a slide lays out the whole pane.
+  /// The first press hides the projects, the second the thread list, the third brings both back.
   private func toggleSidebar() {
     let ms = ClientSettings.panelAnimationDurationMs
     let animated = ms > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     withAnimation(animated ? .easeOut(duration: Double(ms) / 1000) : nil) {
-      columns = columns == .detailOnly ? .all : .detailOnly
+      if settingsPage != nil {
+        settingsColumns = settingsColumns == .detailOnly ? .all : .detailOnly
+      } else {
+        hiddenTiers = (hiddenTiers + 1) % 3
+        columns = hiddenTiers == 0 ? .all : .detailOnly
+      }
     }
   }
+
+  /// Settings keep the two-column layout: its pages in the sidebar, the page beside them.
+  /// Otherwise tier 1 is the split view's sidebar and tier 2 leads the detail:
+  /// a three-column split view on macOS will not hide its middle column.
+  @ViewBuilder private func split(model: AppModel, settingsModel: AppModel) -> some View {
+    if settingsPage != nil {
+      NavigationSplitView(columnVisibility: $settingsColumns) {
+        SettingsSidebar(page: $settingsPage)
+          .safeAreaInset(edge: .top, spacing: 0) { SidebarTitleBar(toggle: toggleSidebar) }
+          .ignoresSafeArea(.container, edges: .top)
+          .toolbar(removing: .sidebarToggle)
+      } detail: {
+        detail(model: model, settingsModel: settingsModel)
+          .environment(\.headerLeadingInset, settingsColumns == .detailOnly ? TitleBar.contentInsetBesideToggle : nil)
+          .ignoresSafeArea(.container, edges: .top)
+      }
+    } else {
+      NavigationSplitView(columnVisibility: $columns) {
+        SourcesSidebar(state: state, toggle: toggleSidebar, addServer: { addingServer = true })
+          .ignoresSafeArea(.container, edges: .top)
+          .toolbar(removing: .sidebarToggle)
+      } detail: {
+        HStack(spacing: 0) {
+          if hiddenTiers < 2 {
+            ThreadListPane(state: state)
+              .environment(\.threadListLeadingInset, hiddenTiers == 1 ? TitleBar.contentInsetBesideToggle : nil)
+          }
+          detail(model: model, settingsModel: settingsModel)
+            .environment(\.headerLeadingInset, hiddenTiers == 2 ? TitleBar.contentInsetBesideToggle : nil)
+        }
+        .ignoresSafeArea(.container, edges: .top)
+      }
+      .onAppear { columns = hiddenTiers == 0 ? .all : .detailOnly }
+      // Collapsing tier 1 by dragging its edge counts as the first press.
+      .onChange(of: columns) { _, columns in
+        if columns == .all { hiddenTiers = 0 } else if hiddenTiers == 0 { hiddenTiers = 1 }
+      }
+    }
+  }
+
+  /// Tier 1 holds the toggle; once it is hidden the toggle stays where it was.
+  private var sidebarHidden: Bool { settingsPage != nil ? settingsColumns == .detailOnly : hiddenTiers > 0 }
 
   var body: some View {
     if state.environments.isEmpty {
@@ -209,25 +260,9 @@ struct RootView: View {
       }
     } else if let model = state.current {
       let settingsModel = settingsEnvironment.flatMap(state.environment) ?? model
-      NavigationSplitView(columnVisibility: $columns) {
-        Group {
-          if settingsPage != nil {
-            SettingsSidebar(page: $settingsPage)
-          } else {
-            ServersSidebar(state: state, addServer: { addingServer = true })
-          }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) { SidebarTitleBar(toggle: toggleSidebar) }
-        .ignoresSafeArea(.container, edges: .top)
-        .toolbar(removing: .sidebarToggle)
-      } detail: {
-        detail(model: model, settingsModel: settingsModel)
-          .environment(\.headerLeadingInset, columns == .detailOnly ? TitleBar.contentInsetBesideToggle : nil)
-          .ignoresSafeArea(.container, edges: .top)
-      }
-      // The web keeps the toggle where it was once the sidebar is hidden.
+      split(model: model, settingsModel: settingsModel)
       .overlay(alignment: .topLeading) {
-        if columns == .detailOnly {
+        if sidebarHidden {
           SidebarToggleButton(open: false, action: toggleSidebar)
             .frame(height: TitleBar.height)
             .padding(.leading, TitleBar.toggleInset)

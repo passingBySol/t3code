@@ -70,15 +70,18 @@ Legend: [x] done and verified · [~] partial · [ ] not started
 
 ## Sidebar
 
+Two tiers after Apple Mail, a deliberate departure from the web's single tree. Tier 1 (`SourcesSidebar`, a native sidebar list) holds Favourites (All Threads, Needs Attention, Running, Pinned, across every server) and one section per server with its projects; tier 2 (`SidebarView`, a native list beside the transcript) lists the selected source's threads as Mail rows: title and time ("Working…" while running), project (smart lists) and branch with a "Needs approval / input" tag, two lines of the latest agent reply, and a status dot. The toggle (⌘B) hides tier 1, then tier 2, then shows both; the state, the source and tier 2's width persist. Previews come from the shell's `latestVisibleMessage`, which the server now fills with the latest completed agent message cut to 200 characters (migration 070), so streaming never changes a row.
+
 - [x] Projects ordered by activity; pinned / active / snoozed / settled shelves (parity-tested)
 - [x] Settled shelf collapsed with count
-- [x] Rename, pin/unpin, settle/unsettle, snooze/unsnooze (presets or a custom time), mark unread, fork to another provider, archive, delete (schema-checked); hover snooze / settle / wake / un-settle buttons; footer "⌘Z to undo" notice
+- [x] Rename, pin/unpin, settle/unsettle, snooze/unsnooze (presets or a custom time), mark unread, fork to another provider, archive, delete (schema-checked), from the row's context menu; swipe to settle / wake / un-settle / archive (trailing) or pin (leading) in place of the web's hover buttons; "⌘Z to undo" notice under the thread list
+- [x] Tier 1 project menu: new thread, set color, rename, project settings, remove; server header menu: add project, use for new projects and the footer, remove server. A thread opened elsewhere (palette, ⌘1–9, notification) switches tier 2 to its project and opens its shelf. Tier 2's More menu: archived threads, pull requests, project settings; Filter: all, unread, needs attention. Search filters the selected source only (the web searches every project). Dropped: collapsing a project in place and its tinted group background (a project is now a source; its color fills the tier 1 square)
 - [x] Mark read on open (`thread.visit`)
 - [x] Archived threads list (`getArchivedShellSnapshot`) with open / unarchive / delete
 - [x] Status dots (working, approval, input, waiting, failed, usage limit) and unread completions; status rules parity-tested
 - [x] Drag to reorder pinned and active threads (`planPinnedReorder` port, fuzz-tested: `node harness/gen-order.ts` + `t3-parity order`; active reorder gated on `threadActiveReorder`)
 - [x] Working shelf (General settings), parity-tested
-- [x] ↑/↓ open the previous / next visible thread once a row is clicked; in the search field they walk the matches, Enter keeps the one opened, Escape clears (scripted keys via `T3_INPUT`)
+- [x] ↑/↓ move through tier 2 (native list selection); in the search field they walk the matches, Escape clears
 - [x] Project grouping across environments and checkouts (repository / repository path / separate, Settings → General): `buildProjectGroups` port, fuzz-tested (`node harness/gen-grouping.ts` + `t3-parity grouping`), verified live. Not yet: per-project grouping overrides
 - [x] Add (folder picker on a local server, typed path on a remote one), rename, remove projects — verified live
 
@@ -144,7 +147,7 @@ What `apps/desktop/src` adds around the web UI on macOS, and its Swift equivalen
 
 ## Performance and energy (vs Electron, same data)
 
-Bench of 2026-12-06: both clients on one seeded server (81 threads, a 409-row thread), 1400×900, client processes only; Electron built from this repo. CPU is % of one core; Electron is the median of 3–5 runs, Swift the latest run (repeat runs agree within ~0.5 points). Method and scripts: `/tmp/bench` notes in the PR.
+Bench of 2026-12-06 (Swift re-run with the two-tier sidebar): both clients on one seeded server (81 threads, a 409-row thread), 1400×900, client processes only; Electron built from this repo. CPU is % of one core; Electron is the median of 3–5 runs, Swift the latest run (repeat runs agree within ~0.5 points). Method and scripts: `/tmp/bench` notes in the PR.
 
 | Scenario                 | Electron       | Swift         |
 | ------------------------ | -------------- | ------------- |
@@ -153,12 +156,14 @@ Bench of 2026-12-06: both clients on one seeded server (81 threads, a 409-row th
 | Streaming, visible       | 9.2% · 1020 MB | 3.7% · 120 MB |
 | Streaming, minimized     | 5.8%           | 0.4%          |
 | Continuous scroll        | 56% (GPU 37%)  | 14% (GPU 4%)  |
-| Thread switch every 2 s  | 9.7%           | 4.8%          |
-| Sidebar/zoom/resize loop | 10.7%          | 6.1%          |
-| Typing                   | 8.7%           | 6.6%          |
+| Thread switch every 2 s  | 9.7%           | 6.9%          |
+| Sidebar/zoom/resize loop | 10.7%          | 7.1%          |
+| Typing                   | 8.7%           | 6.8%          |
 | Cold start               | 1.5 s          | 1.0 s         |
 | Peak footprint           | 1.3 GB         | 330 MB        |
 
 Panels snap by default, as on the web (`panelAnimationDurationMs` 0); a 200 ms sidebar slide costs about 3× the CPU of a snap, because every frame lays out the whole pane. WindowServer load swings 8–26% with whatever else is on screen, so it is left out.
+
+The two-tier sidebar costs about a point on interaction, all in the native list's selection and row updates: thread switching 4.8% → 6.9% when every switch crosses projects (tier 2 reloads its rows), 5.5% → 6.5% within one project; the sidebar loop 6.1% → 7.1% (⌘B now cycles three states). Idle and cold start are unchanged.
 
 A locked or sleeping screen counts as hidden (no occlusion event arrives): streaming then costs 0.5% instead of 3.7%.
