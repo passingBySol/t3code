@@ -307,6 +307,7 @@ struct RootView: View {
       ContentUnavailableView(
         "No thread selected", systemImage: "bubble.left.and.text.bubble.right",
         description: Text("Pick a thread, or press ⌘N to start one."))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .workspaceHeader {}
     }
   }
