@@ -258,7 +258,7 @@ struct TranscriptTable: NSViewRepresentable {
         else { return }
         adjusting = true
         defer { adjusting = false }
-        let anchor = following ? nil : topAnchor()
+        let anchor = following ? nil : topAnchor(skipping: [index])
         noteHeights([index])
         if following { scrollToBottom() } else if let anchor { restore(anchor) }
         refreshRail()
@@ -321,18 +321,18 @@ struct TranscriptTable: NSViewRepresentable {
       DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in self?.drain() }
     }
 
-    /// Re-measures up to eight stale rows, nearest the viewport first, keeping
-    /// the reader's place, then yields so input and frames stay responsive.
+    /// Measures up to eight unmeasured or stale rows, nearest the viewport
+    /// first, keeping the reader's place, then yields so input and frames stay
+    /// responsive.
     private func drain() {
       drainScheduled = false
-      guard !stale.isEmpty else { return }
       if CACurrentMediaTime() - lastWidthChange < 0.12 { return scheduleDrain() }
       let middle = table.rows(in: clip.bounds).location
       let batch = pendingNearViewport().sorted { abs($0 - middle) < abs($1 - middle) }.prefix(8)
       guard !batch.isEmpty else { return }
       adjusting = true
       defer { adjusting = false }
-      let anchor = following ? nil : topAnchor()
+      let anchor = following ? nil : topAnchor(skipping: IndexSet(batch))
       var resized = IndexSet()
       for index in batch {
         let assumed = cells[entries[index].id]?.height ?? estimatedHeight
@@ -385,13 +385,16 @@ struct TranscriptTable: NSViewRepresentable {
     }
 
     /// The first visible row and how far its top sits from the viewport's.
-    private func topAnchor() -> Anchor? {
+    /// Rows about to be re-measured are skipped when another is in view: a
+    /// row that is its own anchor grows or shrinks under the reader.
+    private func topAnchor(skipping changing: IndexSet = []) -> Anchor? {
       let visible = clip.bounds
       let rows = table.rows(in: visible)
       guard rows.length > 0, rows.location < entries.count else { return nil }
-      let rect = table.rect(ofRow: rows.location)
+      let row = (rows.location..<min(NSMaxRange(rows), entries.count)).first { !changing.contains($0) } ?? rows.location
+      let rect = table.rect(ofRow: row)
       return Anchor(
-        id: entries[rows.location].id, offset: rect.minY - visible.minY, height: rect.height,
+        id: entries[row].id, offset: rect.minY - visible.minY, height: rect.height,
         reflow: SizeKey(version: 0, width: lane.width, zoom: layout?.zoom ?? 1))
     }
 
