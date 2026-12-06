@@ -25,7 +25,6 @@ struct ThreadView: View {
   @State private var reveal: TranscriptDocument.Reveal?
   @Environment(\.rpcConnection) private var connection
   @State private var diffTarget: DiffTarget?
-  @State private var restoring: (checkpointId: String, files: Bool)?
   /// Folded turns the reader opened. Closed folds never build their rows.
   @State private var expanded: Set<String> = []
   @State private var canvasSize = CGSize.zero
@@ -266,20 +265,6 @@ struct ThreadView: View {
     .sheet(item: $diffTarget) { target in
       DiffView(thread: model, target: target) { diffTarget = nil }
     }
-    .confirmationDialog(
-      restoring?.files == true ? "Restore conversation and files?" : "Roll back this thread to the selected checkpoint?",
-      isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } })
-    ) {
-      Button("Roll back", role: .destructive) {
-        if let restoring { Task { await model.restore(checkpointId: restoring.checkpointId, restoreFiles: restoring.files) } }
-        restoring = nil
-      }
-    } message: {
-      Text(
-        restoring?.files == true
-          ? "Turns after this checkpoint are rolled back, and the workspace files return to this point. This action cannot be undone."
-          : "Turns after this checkpoint are rolled back. Workspace files are left as they are. This action cannot be undone.")
-    }
     // ChatOverlayHosts.tsx `RevertConfirmHost`. File restore needs an isolated
     // worktree, so the web's "Revert files too" is offered only there.
     .alert(
@@ -441,15 +426,6 @@ struct ThreadView: View {
     ]
   }
 
-  private func checkpointEntries(_ checkpointId: String, title: String) -> [TranscriptLink.Entry] {
-    var entries = [TranscriptLink.Entry(title: "Show Changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: title) }]
-    if model.hasWorktree {
-      entries.append(.init(title: "Restore Conversation and Files…", enabled: !model.running) { restoring = (checkpointId, true) })
-    }
-    entries.append(.init(title: "Restore Conversation Only…", enabled: !model.running) { restoring = (checkpointId, false) })
-    return entries
-  }
-
   /// A row as text where it is text, else as a SwiftUI widget.
   private func segments(for row: TranscriptRow, version: Int) -> [TranscriptDocument.Segment] {
     let mark = findMark(row.id)
@@ -459,9 +435,10 @@ struct ThreadView: View {
       })
     }
     if let checkpointId = row.checkpointId {
-      let menu = checkpointEntries(checkpointId, title: row.title)
       let open = { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
-      return [.init(id: row.id, version: version, body: .text { $0.notice(title: row.title, body: row.body, open: open, menu: menu) }, menu: menu)]
+      return [.init(
+        id: row.id, version: version, body: .text { $0.notice(title: row.title, body: row.body, open: open) },
+        menu: [TranscriptMenuItem(title: "Show Changes", run: open)])]
     }
     switch row.kind {
     case .divider:
@@ -481,7 +458,7 @@ struct ThreadView: View {
       let sender = row.senderThreadId
       segments.append(.init(id: row.id, version: version, body: .text { text in
         if row.sentByAgent {
-          text.caption("Sent by another agent", action: sender.map { sender in .run { openThread(sender) } })
+          text.caption("Sent by another agent", action: sender.map { sender in { openThread(sender) } })
         }
         if row.inputIntent == "steer" || row.inputIntent == "promoted_queued_to_steer" { text.caption("↳ Steer") }
         if !row.body.isEmpty { text.bubble(row.body) }

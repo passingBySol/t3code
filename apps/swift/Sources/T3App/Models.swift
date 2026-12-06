@@ -120,7 +120,7 @@ struct TranscriptRow: Identifiable, Equatable {
       (kind, title, body) = (.tool, "Searched \(patterns)", "")
     case "checkpoint":
       let files = item["files"]?.array?.count ?? 0
-      (kind, title, body) = (.notice, "Checkpoint · \(files) file\(files == 1 ? "" : "s") changed", "")
+      (kind, title, body) = (.notice, "\(files) file\(files == 1 ? "" : "s") changed", "")
     case "error":
       let message = item["failure"]?["message"]?.string ?? "Error"
       (kind, title, body) = (.error, "Error", message)
@@ -1102,7 +1102,12 @@ final class ThreadModel {
     let nextSubagents = SubagentSummary.from(projection)
     let next = TranscriptRow.grouped(
       visible.compactMap { row in
-        row["item"].flatMap { $0["type"]?.string == "run_interrupt_request" ? nil : TranscriptRow(item: $0) }
+        // The web shows a checkpoint only as the files its turn changed.
+        row["item"].flatMap { item in
+          let type = item["type"]?.string
+          let unchanged = type == "checkpoint" && (item["files"]?.array ?? []).isEmpty
+          return type == "run_interrupt_request" || unchanged ? nil : TranscriptRow(item: item)
+        }
       }, agents: nextSubagents, activeRunId: nextActive)
     if next != rows || nextActive != activeRunId {
       let nextTimeline = TimelineItem.build(next, activeRunId: nextActive)
@@ -1183,7 +1188,6 @@ final class ThreadModel {
     }
     scriptedTurn()
     scriptedRequests()
-    scriptedRestore()
     scriptedHistory()
     scriptedQueue()
   }
@@ -1251,22 +1255,6 @@ final class ThreadModel {
           await answer(request: request.id, answers: answers)
         }
       }
-    }
-  }
-
-  @ObservationIgnored private var scriptedRestored = false
-
-  /// `T3_RESTORE_FIRST=files|conversation` restores the oldest checkpoint, as
-  /// the checkpoint row's Restore menu does.
-  private func scriptedRestore() {
-    guard !scriptedRestored, state.status == .live, let mode = Debug.environment["T3_RESTORE_FIRST"],
-      let first = checkpoints.min(by: { $0.value.turnCount < $1.value.turnCount })
-    else { return }
-    scriptedRestored = true
-    Debug.trace("restoring checkpoint \(first.key) (turn \(first.value.turnCount)), files: \(mode == "files")")
-    Task {
-      await restore(checkpointId: first.key, restoreFiles: mode == "files")
-      Debug.trace("restore result: error \(error ?? "none")")
     }
   }
 
@@ -1366,8 +1354,15 @@ final class ThreadModel {
 
   /// DiffPanel.tsx: one turn is `toTurnCount - 1 ... toTurnCount`; the whole
   /// thread is `getFullThreadDiff` up to the latest turn.
+  struct CheckpointUnavailable: Error, CustomStringConvertible {
+    var description: String { "This turn's checkpoint is not available." }
+  }
+
   func diff(checkpointId: String?) async throws -> String {
-    if let checkpointId, let checkpoint = checkpoints[checkpointId] {
+    if let checkpointId {
+      guard let checkpoint = checkpoints[checkpointId] else {
+        throw CheckpointUnavailable()
+      }
       let result = try await connection.call(
         "orchestration.getTurnDiff",
         payload: [
@@ -1382,13 +1377,6 @@ final class ThreadModel {
       "orchestration.getFullThreadDiff",
       payload: ["threadId": .string(threadId), "toTurnCount": .number(Double(latest))])
     return result["diff"]?.string ?? ""
-  }
-
-  func restore(checkpointId: String, restoreFiles: Bool) async {
-    guard let checkpoint = checkpoints[checkpointId] else { return }
-    await dispatch(
-      ThreadCommands.rollback(
-        threadId: threadId, scopeId: checkpoint.scopeId, checkpointId: checkpointId, restoreFiles: restoreFiles))
   }
 
   /// One command row's output (state/commandOutput.ts `applyCommandOutputFrame`).

@@ -25,7 +25,7 @@ struct TranscriptDocument: NSViewRepresentable {
     var actions: [MessageActionsBar.Action] = []
     var trailingActions = false
     /// Context menu items, after `actions`.
-    var menu: [TranscriptLink.Entry] = []
+    var menu: [TranscriptMenuItem] = []
   }
 
   struct Layout: Equatable {
@@ -89,7 +89,7 @@ struct TranscriptDocument: NSViewRepresentable {
     private var placed: [Placed] = []
     /// Each placed segment's first character, in order.
     private var starts: [Int] = []
-    private var links: [String: [String: TranscriptLink]] = [:]
+    private var links: [String: [String: () -> Void]] = [:]
     private var segmentsById: [String: Segment] = [:]
     private var widgets: [String: Widget] = [:]
     private var style: TranscriptStyle?
@@ -576,7 +576,7 @@ struct TranscriptDocument: NSViewRepresentable {
     private func menuItems(at point: NSPoint) -> [NSMenuItem] {
       guard let index = segmentIndex(at: point), let segment = segmentsById[placed[index].id] else { return [] }
       let entries =
-        segment.actions.map { action in TranscriptLink.Entry(title: action.label, run: action.run) } + segment.menu
+        segment.actions.map { action in TranscriptMenuItem(title: action.label, run: action.run) } + segment.menu
       return entries.map(MenuAction.item)
     }
 
@@ -587,15 +587,7 @@ struct TranscriptDocument: NSViewRepresentable {
         url.scheme == TranscriptTextBuilder.scheme
       else { return false }
       let path = url.pathComponents
-      guard path.count == 3, let action = links[path[1]]?[path[2]] else { return true }
-      switch action {
-      case .run(let run): run()
-      case .menu(let entries):
-        let menu = NSMenu()
-        for entry in entries { menu.addItem(MenuAction.item(entry)) }
-        let location = textView.convert(textView.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
-        menu.popUp(positioning: nil, at: location, in: textView)
-      }
+      if path.count == 3, let action = links[path[1]]?[path[2]] { action() }
       return true
     }
 
@@ -668,12 +660,11 @@ final class TranscriptTextView: NSTextView {
   init(_ run: @escaping () -> Void) { self.run = run }
   @objc func runAction() { run() }
 
-  static func item(_ entry: TranscriptLink.Entry) -> NSMenuItem {
+  static func item(_ entry: TranscriptMenuItem) -> NSMenuItem {
     let action = MenuAction(entry.run)
-    let item = NSMenuItem(title: entry.title, action: entry.enabled ? #selector(runAction) : nil, keyEquivalent: "")
+    let item = NSMenuItem(title: entry.title, action: #selector(runAction), keyEquivalent: "")
     item.target = action
     item.representedObject = action
-    item.isEnabled = entry.enabled
     return item
   }
 }

@@ -17,16 +17,10 @@ struct TranscriptStyle: Equatable {
   }
 }
 
-/// A clickable span's effect: run at once, or pick from a menu at the pointer.
-enum TranscriptLink {
-  struct Entry {
-    let title: String
-    var enabled = true
-    let run: () -> Void
-  }
-
-  case run(() -> Void)
-  case menu([Entry])
+/// A context menu item on a transcript segment.
+struct TranscriptMenuItem {
+  let title: String
+  let run: () -> Void
 }
 
 /// Builds one segment's attributed text. Action links get the `t3doc` scheme
@@ -35,7 +29,7 @@ enum TranscriptLink {
   let style: TranscriptStyle
   let id: String
   private(set) var text = NSMutableAttributedString()
-  private(set) var links: [String: TranscriptLink] = [:]
+  private(set) var links: [String: () -> Void] = [:]
 
   init(style: TranscriptStyle, id: String) {
     self.style = style
@@ -55,7 +49,7 @@ enum TranscriptLink {
     return style
   }
 
-  mutating func link(_ action: TranscriptLink) -> URL {
+  mutating func link(_ action: @escaping () -> Void) -> URL {
     let key = "\(links.count)"
     links[key] = action
     let segment = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
@@ -175,10 +169,10 @@ enum TranscriptLink {
     let header = NSMutableAttributedString(
       string: (language.isEmpty ? "text" : language) + "\t",
       attributes: [.font: small, .foregroundColor: foreground.withAlphaComponent(0.72)])
-    let copy = link(.run {
+    let copy = link {
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(code, forType: .string)
-    })
+    }
     header.append(
       NSAttributedString(
         string: "Copy", attributes: [.font: style.font(11), .foregroundColor: foreground.withAlphaComponent(0.72), .link: copy]))
@@ -251,7 +245,7 @@ enum TranscriptLink {
   }
 
   /// A small right-aligned caption line, as over a user bubble.
-  mutating func caption(_ value: String, action: TranscriptLink? = nil) {
+  mutating func caption(_ value: String, action: (() -> Void)? = nil) {
     var attributes: [NSAttributedString.Key: Any] = [.font: style.font(11), .foregroundColor: muted.withAlphaComponent(0.8)]
     if let action { attributes[.link] = link(action) }
     append(NSAttributedString(string: value, attributes: attributes), paragraph { $0.alignment = .right })
@@ -263,7 +257,7 @@ enum TranscriptLink {
     block.setWidth(style.px(4), type: .absoluteValueType, for: .padding, edge: .minY)
     block.setWidth(style.px(8), type: .absoluteValueType, for: .padding, edge: .maxY)
     block.setWidth(style.px(4), type: .absoluteValueType, for: .padding, edge: .minX)
-    let target = link(.run(toggle))
+    let target = link(toggle)
     append(
       NSAttributedString(
         string: label + (expanded ? "  ⌄" : "  ›"),
@@ -271,20 +265,13 @@ enum TranscriptLink {
       paragraph { $0.textBlocks = [block] })
   }
 
-  /// A tool, notice or checkpoint line: a mono title over a small body. With
-  /// `menu`, a right-aligned "Restore" opens it.
-  mutating func notice(title: String, body detail: String, open: (() -> Void)? = nil, menu: [TranscriptLink.Entry] = []) {
+  /// A tool, notice or changed-files line: a mono title over a small body.
+  /// With `open`, the title is a link.
+  mutating func notice(title: String, body detail: String, open: (() -> Void)? = nil) {
     let line = NSMutableAttributedString(
       string: title, attributes: [.font: style.font(12, mono: true), .foregroundColor: muted])
-    if let open { line.addAttribute(.link, value: link(.run(open)), range: NSRange(location: 0, length: line.length)) }
-    if !menu.isEmpty {
-      line.append(NSAttributedString(string: "\t"))
-      line.append(
-        NSAttributedString(
-          string: "↺ Restore", attributes: [.font: style.font(12), .foregroundColor: muted, .link: link(.menu(menu))]))
-    }
-    let right = style.laneWidth
-    append(line, paragraph(lineSpacing: style.px(2)) { $0.tabStops = [NSTextTab(textAlignment: .right, location: right)] })
+    if let open { line.addAttribute(.link, value: link(open), range: NSRange(location: 0, length: line.length)) }
+    append(line, paragraph(lineSpacing: style.px(2)))
     if !detail.isEmpty { append(detail, font: style.font(13), color: muted, paragraph(lineSpacing: style.px(2))) }
   }
 
