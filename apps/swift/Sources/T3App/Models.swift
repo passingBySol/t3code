@@ -26,6 +26,8 @@ struct TranscriptRow: Identifiable, Equatable {
   let messageId: String?
   let planId: String?
   let runId: String?
+  /// The thread that ran `runId`: a fork's copied history keeps its source's.
+  let sourceThreadId: String?
   let completed: Bool
   /// ISO timestamps, for the "Worked for" duration of a folded turn.
   var startedAt: String?
@@ -71,6 +73,7 @@ struct TranscriptRow: Identifiable, Equatable {
     planId = item["planId"]?.string
     // A handoff is a standing divider on the web, so it stays out of its run's "Worked for" fold.
     runId = item["type"]?.string == "handoff" ? nil : item["runId"]?.string
+    sourceThreadId = item["threadId"]?.string
     completed = item["status"]?.string == "completed"
     startedAt = item["startedAt"]?.string ?? item["createdAt"]?.string
     endedAt = item["completedAt"]?.string ?? item["updatedAt"]?.string
@@ -1462,11 +1465,13 @@ final class ThreadModel {
     }
   }
 
-  /// `thread.fork` from a finished run; returns the new thread id.
-  func fork(runId: String?) async -> String? {
+  /// `thread.fork` from a finished run; returns the new thread id. History a
+  /// fork copied names its own source thread, which owns that run.
+  func fork(runId: String?, sourceThreadId: String? = nil) async -> String? {
     let target = UUID().uuidString.lowercased()
     do {
-      try await call(ThreadCommands.fork(sourceThreadId: threadId, targetThreadId: target, runId: runId))
+      try await call(
+        ThreadCommands.fork(sourceThreadId: sourceThreadId ?? threadId, targetThreadId: target, runId: runId))
       return target
     } catch {
       self.error = "\(error)"

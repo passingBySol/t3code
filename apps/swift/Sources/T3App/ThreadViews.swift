@@ -463,7 +463,7 @@ struct ThreadView: View {
     return [
       copy,
       .init(label: "Fork from this response", icon: "arrow.triangle.branch") {
-        Task { if let id = await model.fork(runId: row.runId) { openThread(id) } }
+        Task { if let id = await model.fork(runId: row.runId, sourceThreadId: row.sourceThreadId) { openThread(id) } }
       },
     ]
   }
