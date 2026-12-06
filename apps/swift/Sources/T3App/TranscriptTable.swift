@@ -135,7 +135,8 @@ struct TranscriptTable: NSViewRepresentable {
       reachedTop = next.reachedTop
       connection = next.connection
       rail.select = next.jump
-      if next.layout != layout {
+      let relaid = next.layout != layout
+      if relaid {
         if layout != nil, next.layout.zoom != layout?.zoom { auditSoon() }
         layout = next.layout
         scrollView.contentInsets = NSEdgeInsets(
@@ -164,7 +165,11 @@ struct TranscriptTable: NSViewRepresentable {
       } else if !resized.isEmpty {
         noteHeights(resized)
       }
-      if following { scrollToBottom() } else if let anchor { restore(anchor) }
+      // An update that moved no row leaves the reader's scroll alone: in the
+      // band where `following` still holds, re-pinning would undo a gesture.
+      if relaid || ids != oldIds || !resized.isEmpty {
+        if following { scrollToBottom() } else if let anchor { restore(anchor) }
+      }
       if let reveal = next.reveal, reveal != self.reveal { show(reveal) }
       reveal = next.reveal
       let promptIds = next.prompts.map(\.id)

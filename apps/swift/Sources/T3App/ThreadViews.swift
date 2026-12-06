@@ -31,10 +31,7 @@ struct ThreadView: View {
   @State private var canvasSize = CGSize.zero
   /// The details card as a popover, when the canvas is too narrow for it inline.
   @State private var showingDetailsPopover = false
-  /// The one transcript row whose text is selectable: the last one hovered.
-  @State private var selectableRow: String?
-  /// The row under the pointer, which shows its message actions.
-  @State private var hoveredRow: String?
+  @State private var hover = TranscriptHover()
   /// The prompt "Edit from here" is confirming.
   @State private var rewinding: TranscriptRow?
   @FocusState private var findFocused: Bool
@@ -81,26 +78,17 @@ struct ThreadView: View {
           })
         })
       } else if let row = item.row {
-        let selectable = selectableRow == row.id
-        let hovered = hoveredRow == row.id
         let mark = findMark(row.id)
         let size = Self.hash(
           row.revision, row.kind, row.title, row.streaming, running, hasWorktree, extras.revertTargets[row.id],
           extras.resumableRunId == row.runId, row.handoff == nil ? 0 : providers.count)
-        entries.append(.init(id: row.id, version: Self.hash(size, selectable, hovered, mark), sizeVersion: size) {
+        let state = hover.row(row.id)
+        entries.append(.init(id: row.id, version: Self.hash(size, mark), sizeVersion: size) { [hover] in
           AnyView(
-            rowView(row, hovered: hovered)
+            HoverableRow(state: state) { hovered in rowView(row, hovered: hovered) }
               .findTint([.user, .assistant, .plan].contains(row.kind) ? nil : mark)
               .environment(\.findMark, mark)
-              .environment(\.transcriptSelectable, selectable)
-              .onHover { inside in
-                if inside {
-                  if selectableRow != row.id { selectableRow = row.id }
-                  if hoveredRow != row.id { hoveredRow = row.id }
-                } else if hoveredRow == row.id {
-                  hoveredRow = nil
-                }
-              })
+              .onHover { inside in hover.pointer(inside, row: row.id) })
         })
       }
     }
@@ -1252,5 +1240,53 @@ struct SideQuestionsView: View {
     question = ""
     replyingTo = nil
     Task { await thread.askSide(text, sideThreadId: side) }
+  }
+}
+
+/// Which transcript row is under the pointer (it shows its message actions)
+/// and which one's text is selectable (the last one hovered). Each row
+/// observes only its own flags, so the pointer crossing rows while the reader
+/// scrolls re-renders those two rows, not the whole transcript.
+@MainActor final class TranscriptHover {
+  @Observable final class Row {
+    var hovered = false
+    var selectable = false
+  }
+
+  private var rows: [String: Row] = [:]
+  private var hovered: String?
+  private var selectable: String?
+
+  func row(_ id: String) -> Row {
+    if let row = rows[id] { return row }
+    let row = Row()
+    row.hovered = hovered == id
+    row.selectable = selectable == id
+    rows[id] = row
+    return row
+  }
+
+  func pointer(_ inside: Bool, row id: String) {
+    if inside {
+      if hovered != id { set(\.hovered, from: hovered, to: id); hovered = id }
+      if selectable != id { set(\.selectable, from: selectable, to: id); selectable = id }
+    } else if hovered == id {
+      set(\.hovered, from: id, to: nil)
+      hovered = nil
+    }
+  }
+
+  private func set(_ flag: ReferenceWritableKeyPath<Row, Bool>, from old: String?, to new: String?) {
+    if let old { rows[old]?[keyPath: flag] = false }
+    if let new { row(new)[keyPath: flag] = true }
+  }
+}
+
+private struct HoverableRow<Content: View>: View {
+  let state: TranscriptHover.Row
+  @ViewBuilder let content: (Bool) -> Content
+
+  var body: some View {
+    content(state.hovered).environment(\.transcriptSelectable, state.selectable)
   }
 }
