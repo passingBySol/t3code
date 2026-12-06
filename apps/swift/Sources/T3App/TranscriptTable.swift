@@ -6,8 +6,8 @@ import T3Net
 /// The chat transcript: an AppKit table whose rows host SwiftUI views.
 ///
 /// SwiftUI's ScrollView moves its content once per input event, so on a 120 Hz
-/// display some refreshes repeat the previous frame. NSScrollView with
-/// responsive scrolling samples the gesture every refresh, as Chromium does.
+/// display some refreshes repeat the previous frame. `TranscriptScrollView`
+/// samples the gesture every refresh instead, as Chromium does.
 /// Rows within a couple of screens of the viewport are measured (one hosting
 /// controller per row, cached by id) before they show, so the table opens at
 /// the bottom with real content; rows further away keep an estimate until the
@@ -63,7 +63,7 @@ struct TranscriptTable: NSViewRepresentable {
   }
 
   @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-    let scrollView = NSScrollView()
+    let scrollView = TranscriptScrollView()
     private let table = TranscriptTableView()
     private var entries: [Entry] = []
     private var cells: [String: TranscriptCell] = [:]
@@ -627,4 +627,77 @@ private struct SizeKey: Equatable {
 private final class TranscriptTableView: NSTableView {
   override class var isCompatibleWithResponsiveScrolling: Bool { false }
   override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
+}
+
+/// Trackpad scrolling moves the content once per display frame, to where the
+/// gesture was a moment earlier, interpolated between its events. Events and
+/// frames both come at the display rate but out of phase, so moving on each
+/// event repeated about one frame in ten and doubled others. Chromium
+/// resamples the same way, and like it, momentum applies the system's deltas
+/// as they are. Precise deltas never reach AppKit, so the edges do not bounce.
+final class TranscriptScrollView: NSScrollView {
+  /// Sampling this far behind the next frame keeps it between two events.
+  private static let latency: TimeInterval = 0.0125
+  /// Cumulative offset after each recent event.
+  private var samples: [(time: TimeInterval, offset: CGFloat)] = []
+  private var total: CGFloat = 0
+  private var applied: CGFloat = 0
+  private var remainder: CGFloat = 0
+  private var link: CADisplayLink?
+
+  override func scrollWheel(with event: NSEvent) {
+    guard event.hasPreciseScrollingDeltas else { return super.scrollWheel(with: event) }
+    if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+      // Fingers down stop any glide still catching up.
+      move(by: total - applied)
+      applied = total
+      samples.removeAll()
+      if event.phase.contains(.began) { flashScrollers() }
+    }
+    guard event.scrollingDeltaY != 0 else { return }
+    if samples.isEmpty || event.timestamp - samples[samples.count - 1].time > 0.05 {
+      samples = [(event.timestamp - 1.0 / 120, total)]
+    }
+    total += event.scrollingDeltaY
+    samples.append((event.timestamp, total))
+    if samples.count > 16 { samples.removeFirst(samples.count - 16) }
+    if link == nil {
+      link = displayLink(target: self, selector: #selector(frame(_:)))
+      link?.add(to: .main, forMode: .common)
+    }
+    link?.isPaused = false
+  }
+
+  @objc private func frame(_ link: CADisplayLink) {
+    let time = link.targetTimestamp - Self.latency
+    var target = total
+    if let next = samples.firstIndex(where: { $0.time > time }) {
+      if next == 0 {
+        target = samples[0].offset
+      } else {
+        let (a, b) = (samples[next - 1], samples[next])
+        target = a.offset + (b.offset - a.offset) * CGFloat((time - a.time) / (b.time - a.time))
+      }
+    }
+    move(by: target - applied)
+    applied = target
+    if applied == total, let last = samples.last, link.timestamp - last.time > 0.1 {
+      link.isPaused = true
+      samples.removeAll()
+    }
+  }
+
+  /// Positive deltas reveal earlier content, toward the top.
+  private func move(by delta: CGFloat) {
+    guard delta != 0 else { return }
+    let scale = window?.backingScaleFactor ?? 2
+    let exact = remainder - delta
+    let step = (exact * scale).rounded() / scale
+    remainder = exact - step
+    guard step != 0 else { return }
+    let clip = contentView
+    let origin = NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + step)
+    clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+    reflectScrolledClipView(clip)
+  }
 }
