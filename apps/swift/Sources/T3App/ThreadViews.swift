@@ -22,7 +22,7 @@ struct ThreadView: View {
   /// measures every row above the viewport, so long threads open in time
   /// proportional to their length; a window keeps that work constant.
   @State private var window = ThreadView.page
-  @State private var reveal: TranscriptTable.Reveal?
+  @State private var reveal: TranscriptDocument.Reveal?
   @Environment(\.rpcConnection) private var connection
   @State private var diffTarget: DiffTarget?
   @State private var restoring: (checkpointId: String, files: Bool)?
@@ -31,7 +31,6 @@ struct ThreadView: View {
   @State private var canvasSize = CGSize.zero
   /// The details card as a popover, when the canvas is too narrow for it inline.
   @State private var showingDetailsPopover = false
-  @State private var hover = TranscriptHover()
   /// The prompt "Edit from here" is confirming.
   @State private var rewinding: TranscriptRow?
   @FocusState private var findFocused: Bool
@@ -47,58 +46,47 @@ struct ThreadView: View {
     }
   }
 
-  /// The transcript's rows, each with versions so the table re-renders and
-  /// re-measures only the rows that changed.
-  private var entries: [TranscriptTable.Entry] {
-    var entries: [TranscriptTable.Entry] = []
+  /// The transcript's segments, each with a version so the document
+  /// re-renders only the ones that changed.
+  private var segments: [TranscriptDocument.Segment] {
+    var segments: [TranscriptDocument.Segment] = []
     if model.timeline.count > window || model.hasMoreHistory {
-      entries.append(.init(id: TranscriptTable.loaderId, version: 0, sizeVersion: 0) {
+      segments.append(.init(id: TranscriptDocument.loaderId, version: 0, body: .widget {
         AnyView(ProgressView().controlSize(.small).frame(maxWidth: .infinity))
-      })
+      }))
     }
     // MessagesTimeline's list header in a subagent's thread.
     if model.extras.isSubagent, let parent = model.parentThreadId {
       let title = context.threadTitle(parent) ?? "Parent thread"
-      let version = Self.hash(title)
-      entries.append(.init(id: "subagent-of", version: version, sizeVersion: version) {
+      segments.append(.init(id: "subagent-of", version: Self.hash(title), body: .widget {
         AnyView(
           SystemDividerRow(icon: "cpu", label: "Subagent of", detail: title, actionLabel: "Open parent thread") {
             openThread(parent)
           })
-      })
+      }))
     }
     let (running, hasWorktree, extras) = (model.running, model.hasWorktree, model.extras)
     for item in items {
       if let fold = item.fold {
         let open = expanded.contains(item.id)
-        let version = Self.hash(fold.label, open)
-        entries.append(.init(id: item.id, version: version, sizeVersion: version) {
-          AnyView(TurnFoldRow(label: fold.label, expanded: open) {
+        segments.append(.init(id: item.id, version: Self.hash(fold.label, open), body: .text { text in
+          text.fold(fold.label, expanded: open) {
             if expanded.remove(item.id) == nil { expanded.insert(item.id) }
-          })
-        })
+          }
+        }))
       } else if let row = item.row {
-        let mark = findMark(row.id)
-        let size = Self.hash(
+        let version = Self.hash(
           row.revision, row.kind, row.title, row.streaming, running, hasWorktree, extras.revertTargets[row.id],
           extras.resumableRunId == row.runId, row.handoff == nil ? 0 : providers.count)
-        let state = hover.row(row.id)
-        entries.append(.init(id: row.id, version: Self.hash(size, mark), sizeVersion: size) { [hover] in
-          AnyView(
-            HoverableRow(state: state) { hovered in rowView(row, hovered: hovered) }
-              .findTint([.user, .assistant, .plan].contains(row.kind) ? nil : mark)
-              .environment(\.findMark, mark)
-              .onHover { inside in hover.pointer(inside, row: row.id) })
-        })
+        segments += self.segments(for: row, version: version)
       }
     }
     if model.working {
-      let version = Self.hash(model.runStartedAt)
-      entries.append(.init(id: WorkingRow.id, version: version, sizeVersion: version) {
+      segments.append(.init(id: WorkingRow.id, version: Self.hash(model.runStartedAt), body: .widget {
         AnyView(WorkingRow(startedAt: model.runStartedAt))
-      })
+      }))
     }
-    return entries
+    return segments
   }
 
   private static func hash(_ values: AnyHashable...) -> Int { values.hashValue }
@@ -141,7 +129,7 @@ struct ThreadView: View {
   private func jump(to id: String) {
     guard let position = model.timeline.firstIndex(where: { $0.id == id }) else { return }
     window = max(window, model.timeline.count - position)
-    reveal = TranscriptTable.Reveal(id: id, serial: (reveal?.serial ?? 0) + 1, top: Zoom.px(24))
+    reveal = TranscriptDocument.Reveal(id: id, serial: (reveal?.serial ?? 0) + 1, top: Zoom.px(24))
   }
 
   private var detailsPanel: some View {
@@ -155,11 +143,16 @@ struct ThreadView: View {
     VStack(spacing: 0) {
       if finding { findBar }
       VStack(spacing: 0) {
-        TranscriptTable(
-          entries: entries,
-          layout: TranscriptTable.Layout(
+        TranscriptDocument(
+          segments: segments,
+          layout: TranscriptDocument.Layout(
             canvas: canvas, spacing: Zoom.px(16), verticalPadding: Zoom.px(20), zoom: Zoom.shared.factor),
-          reveal: reveal, connection: connection, prompts: prompts, jump: jump(to:)
+          reveal: reveal,
+          find: finding
+            ? TranscriptDocument.Find(
+              query: findQuery.trimmingCharacters(in: .whitespacesAndNewlines), rows: found.rows, active: found.entryId)
+            : TranscriptDocument.Find(),
+          connection: connection, prompts: prompts, jump: jump(to:)
         ) {
           Task {
             // Everything loaded is already on screen: page in older history.
@@ -174,7 +167,7 @@ struct ThreadView: View {
           if let folded { expanded.insert(folded.id) }
           guard let position = model.timeline.firstIndex(where: { $0.id == (folded?.id ?? entry) }) else { return }
           window = max(window, model.timeline.count - position)
-          reveal = TranscriptTable.Reveal(id: entry, serial: (reveal?.serial ?? 0) + 1)
+          reveal = TranscriptDocument.Reveal(id: entry, serial: (reveal?.serial ?? 0) + 1)
         }
         .overlay(alignment: .topTrailing) {
           if showingDetails, detailsInline {
@@ -425,17 +418,6 @@ struct ThreadView: View {
     }
   }
 
-  @ViewBuilder private func checkpointMenu(_ checkpointId: String, title: String) -> some View {
-    Button("Show Changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: title) }
-    Divider()
-    if model.hasWorktree {
-      Button("Restore Conversation and Files…") { restoring = (checkpointId, true) }
-        .disabled(model.running)
-    }
-    Button("Restore Conversation Only…") { restoring = (checkpointId, false) }
-      .disabled(model.running)
-  }
-
   /// MessagesTimeline.tsx hover actions: "Edit from here" and copy on a
   /// prompt; copy and fork on a finished reply. The context menu has the same.
   private func messageActions(_ row: TranscriptRow) -> [MessageActionsBar.Action] {
@@ -456,94 +438,118 @@ struct ThreadView: View {
     ]
   }
 
-  @ViewBuilder private func rowView(_ row: TranscriptRow, hovered: Bool) -> some View {
+  private func checkpointEntries(_ checkpointId: String, title: String) -> [TranscriptLink.Entry] {
+    var entries = [TranscriptLink.Entry(title: "Show Changes") { diffTarget = DiffTarget(checkpointId: checkpointId, title: title) }]
+    if model.hasWorktree {
+      entries.append(.init(title: "Restore Conversation and Files…", enabled: !model.running) { restoring = (checkpointId, true) })
+    }
+    entries.append(.init(title: "Restore Conversation Only…", enabled: !model.running) { restoring = (checkpointId, false) })
+    return entries
+  }
+
+  /// A row as text where it is text, else as a SwiftUI widget.
+  private func segments(for row: TranscriptRow, version: Int) -> [TranscriptDocument.Segment] {
+    let mark = findMark(row.id)
+    func widget(_ view: @escaping () -> some View) -> TranscriptDocument.Segment {
+      .init(id: row.id, version: Self.hash(version, mark), body: .widget {
+        AnyView(view().findTint(mark).environment(\.findMark, mark))
+      })
+    }
     if let checkpointId = row.checkpointId {
-      HStack(spacing: Zoom.px(8)) {
-        RowView(row: row)
-          .onTapGesture { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
-          .rowHelp("Click to see this turn's changes")
-        Spacer(minLength: 0)
-        Menu { checkpointMenu(checkpointId, title: row.title) } label: {
-          Label("Restore", systemImage: "clock.arrow.circlepath")
-        }
-        .menuStyle(.button).buttonStyle(.borderless).fixedSize()
-        .font(.scaled(12)).foregroundStyle(Theme.mutedForeground)
-        .rowHelp("Show this turn's changes or roll back to it")
-      }
-      .contextMenu { checkpointMenu(checkpointId, title: row.title) }
-    } else if row.kind == .divider {
-      if row.isInterruption, row.runId != nil, row.runId == model.extras.resumableRunId, !model.running {
-        SystemDividerRow(
-          icon: "xmark", label: row.title, detail: row.body, danger: true, actionLabel: "Resume thread",
-          actionText: "Resume"
-        ) { Task { await model.resume() } }
-      } else if let handoff = row.handoff {
-        SystemDividerRow(
-          icon: "arrow.left.arrow.right", label: row.title, danger: row.danger,
-          accessory: AnyView(
+      let menu = checkpointEntries(checkpointId, title: row.title)
+      let open = { diffTarget = DiffTarget(checkpointId: checkpointId, title: row.title) }
+      return [.init(id: row.id, version: version, body: .text { $0.notice(title: row.title, body: row.body, open: open, menu: menu) }, menu: menu)]
+    }
+    switch row.kind {
+    case .divider:
+      return [widget { dividerRow(row) }]
+    case .user:
+      let actions = messageActions(row)
+      var segments: [TranscriptDocument.Segment] = []
+      if !row.attachments.isEmpty {
+        segments.append(.init(id: row.id + "#attachments", version: Self.hash(row.attachments.map(\.id)), body: .widget {
+          AnyView(
             HStack(spacing: Zoom.px(6)) {
-              ForEach(Array(handoff.from.enumerated()), id: \.offset) { index, selection in
-                HStack(spacing: 0) {
-                  HandoffEndpoint(selection: selection, providers: providers)
-                  if index < handoff.from.count - 1 { Text(",") }
-                }
-              }
-              if !handoff.from.isEmpty { Image(systemName: "arrow.right").font(.scaled(10)) }
-              HandoffEndpoint(selection: handoff.to, providers: providers)
-            }
-            .opacity(0.7)))
-      } else if let linked = row.linkedThreadId {
-        SystemDividerRow(
-          icon: "arrow.triangle.branch", label: row.title, detail: row.body, danger: row.danger,
-          actionLabel: row.title == "Forked from conversation" ? "Open source conversation" : "Open fork"
-        ) { openThread(linked) }
-      } else {
-        SystemDividerRow(icon: row.isInterruption ? "xmark" : "minus", label: row.title, detail: row.body, danger: row.danger)
+              Spacer(minLength: Zoom.px(80))
+              ForEach(row.attachments) { AttachmentThumb(attachment: $0) }
+            })
+        }))
       }
-    } else if row.kind == .user {
-      let actions = messageActions(row)
-      VStack(alignment: .trailing, spacing: Zoom.px(4)) {
+      let sender = row.senderThreadId
+      segments.append(.init(id: row.id, version: version, body: .text { text in
         if row.sentByAgent {
-          Group {
-            if let sender = row.senderThreadId {
-              Button("Sent by another agent") { openThread(sender) }.buttonStyle(.plain)
-                .accessibilityLabel("Open sending thread")
-            } else {
-              Text("Sent by another agent")
+          text.caption("Sent by another agent", action: sender.map { sender in .run { openThread(sender) } })
+        }
+        if row.inputIntent == "steer" || row.inputIntent == "promoted_queued_to_steer" { text.caption("↳ Steer") }
+        if !row.body.isEmpty { text.bubble(row.body) }
+      }, actions: actions, trailingActions: true))
+      return segments
+    case _ where row.hasOutput:
+      return [widget { CommandRowView(row: row, thread: model) }]
+    case .subagent:
+      return [widget { SubagentRowView(row: row, open: openThread) }]
+    case .plan:
+      guard let planId = row.planId else { break }
+      return [widget {
+        PlanRowView(row: row) {
+          Task { await model.implementPlan(planId: planId, markdown: row.body) }
+        } inNewThread: {
+          Task { if let id = await model.implementPlanInNewThread(planId: planId, markdown: row.body) { openThread(id) } }
+        }
+      }]
+    default:
+      break
+    }
+    let actions = row.kind == .assistant && row.completed && !row.streaming ? messageActions(row) : []
+    return [.init(id: row.id, version: version, body: .text { text in
+      switch row.kind {
+      case .assistant:
+        text.markdown(row.body)
+      case .reasoning:
+        // Live, one line of the newest text like the web's work entry.
+        let flat = row.body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let shown = row.body.isEmpty ? "Thinking…" : row.streaming ? "…" + String(flat.suffix(120)) : String(flat.prefix(400))
+        text.append(
+          shown, font: NSFontManager.shared.convert(text.style.font(13), toHaveTrait: .italicFontMask), color: text.muted,
+          text.paragraph())
+      case .error:
+        text.append(row.body, font: text.style.font(14), color: NSColor(Theme.error), text.paragraph(lineSpacing: text.style.px(2)))
+      case .todo:
+        text.card(title: row.title, body: row.body)
+      default:
+        text.notice(title: row.title, body: row.body)
+      }
+    }, actions: actions)]
+  }
+
+  @ViewBuilder private func dividerRow(_ row: TranscriptRow) -> some View {
+    if row.isInterruption, row.runId != nil, row.runId == model.extras.resumableRunId, !model.running {
+      SystemDividerRow(
+        icon: "xmark", label: row.title, detail: row.body, danger: true, actionLabel: "Resume thread",
+        actionText: "Resume"
+      ) { Task { await model.resume() } }
+    } else if let handoff = row.handoff {
+      SystemDividerRow(
+        icon: "arrow.left.arrow.right", label: row.title, danger: row.danger,
+        accessory: AnyView(
+          HStack(spacing: Zoom.px(6)) {
+            ForEach(Array(handoff.from.enumerated()), id: \.offset) { index, selection in
+              HStack(spacing: 0) {
+                HandoffEndpoint(selection: selection, providers: providers)
+                if index < handoff.from.count - 1 { Text(",") }
+              }
             }
+            if !handoff.from.isEmpty { Image(systemName: "arrow.right").font(.scaled(10)) }
+            HandoffEndpoint(selection: handoff.to, providers: providers)
           }
-          .font(.scaled(11)).foregroundStyle(Theme.mutedForeground.opacity(0.8))
-        }
-        if row.inputIntent == "steer" || row.inputIntent == "promoted_queued_to_steer" {
-          Label("Steer", systemImage: "arrow.turn.down.right").font(.scaled(11)).foregroundStyle(Theme.mutedForeground)
-        }
-        RowView(row: row)
-        MessageActionsBar(actions: actions, visible: hovered, alignment: .trailing)
-      }
-      .contextMenu {
-        ForEach(actions) { action in Button(action.label, systemImage: action.icon, action: action.run) }
-      }
-    } else if row.hasOutput {
-      CommandRowView(row: row, thread: model)
-    } else if row.kind == .subagent {
-      SubagentRowView(row: row, open: openThread)
-    } else if row.kind == .plan, let planId = row.planId {
-      PlanRowView(row: row) {
-        Task { await model.implementPlan(planId: planId, markdown: row.body) }
-      } inNewThread: {
-        Task { if let id = await model.implementPlanInNewThread(planId: planId, markdown: row.body) { openThread(id) } }
-      }
-    } else if row.kind == .assistant, row.completed, !row.streaming {
-      let actions = messageActions(row)
-      VStack(alignment: .leading, spacing: Zoom.px(4)) {
-        RowView(row: row)
-        MessageActionsBar(actions: actions, visible: hovered)
-      }
-      .contextMenu {
-        ForEach(actions) { action in Button(action.label, systemImage: action.icon, action: action.run) }
-      }
+          .opacity(0.7)))
+    } else if let linked = row.linkedThreadId {
+      SystemDividerRow(
+        icon: "arrow.triangle.branch", label: row.title, detail: row.body, danger: row.danger,
+        actionLabel: row.title == "Forked from conversation" ? "Open source conversation" : "Open fork"
+      ) { openThread(linked) }
     } else {
-      RowView(row: row)
+      SystemDividerRow(icon: row.isInterruption ? "xmark" : "minus", label: row.title, detail: row.body, danger: row.danger)
     }
   }
 }
@@ -848,71 +854,6 @@ struct DraftView: View {
     .background(Theme.card, in: RoundedRectangle(cornerRadius: Zoom.px(24)))
     .overlay { RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1) }
     .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
-  }
-}
-
-struct RowView: View {
-  let row: TranscriptRow
-  @Environment(\.findMark) private var findMark
-
-  private func text(_ string: String) -> Text {
-    Text(findMark?.highlighting(string) ?? AttributedString(string))
-  }
-
-  var body: some View {
-    switch row.kind {
-    case .user:
-      // The web's user bubble: right-aligned, at most 80% of the lane, rounded-2xl on the message surface.
-      VStack(alignment: .trailing, spacing: Zoom.px(6)) {
-        if !row.attachments.isEmpty {
-          HStack(spacing: Zoom.px(6)) {
-            Spacer(minLength: Zoom.px(80))
-            ForEach(row.attachments) { AttachmentThumb(attachment: $0) }
-          }
-        }
-        if !row.body.isEmpty {
-          HStack {
-            Spacer(minLength: 0)
-            text(row.body)
-              .font(.scaled(14))
-              .lineSpacing(Zoom.px(5))
-              .foregroundStyle(Theme.foreground)
-              .selectableInTranscript()
-              .padding(Zoom.px(12))
-              .background(Theme.accent, in: RoundedRectangle(cornerRadius: Zoom.px(16)))
-              .frame(maxWidth: Theme.chatContentMaxWidth * 0.8, alignment: .trailing)
-          }
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .trailing)
-    case .assistant:
-      MarkdownView(text: row.body)
-    case .reasoning:
-      // Live, one line of the newest text like the web's work entry; a growing
-      // thought would otherwise push the transcript down paragraph by paragraph.
-      Text(row.body.isEmpty ? "Thinking…" : row.streaming ? row.body.split(whereSeparator: \.isWhitespace).joined(separator: " ") : row.body)
-        .font(Theme.Text.sm).italic().foregroundStyle(Theme.mutedForeground)
-        .lineLimit(row.streaming ? 1 : 3).truncationMode(row.streaming ? .head : .tail)
-    case .tool, .notice:
-      VStack(alignment: .leading, spacing: 2) {
-        text(row.title).font(Theme.Text.mono).lineLimit(2)
-        if !row.body.isEmpty { text(row.body).font(Theme.Text.sm) }
-      }
-      .foregroundStyle(Theme.mutedForeground)
-    case .error:
-      text(row.body).font(Theme.Text.base).foregroundStyle(Theme.error).selectableInTranscript()
-    case .todo:
-      VStack(alignment: .leading, spacing: Zoom.px(4)) {
-        Text(row.title).font(.scaled(13, weight: .medium))
-        Text(row.body).font(Theme.Text.sm).foregroundStyle(Theme.foreground.opacity(0.8)).selectableInTranscript()
-      }
-      .padding(Zoom.px(10))
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(Theme.muted, in: RoundedRectangle(cornerRadius: Theme.radius))
-      .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.border))
-    case .subagent, .plan, .divider:
-      Text(row.title).font(Theme.Text.sm)
-    }
   }
 }
 
@@ -1240,55 +1181,5 @@ struct SideQuestionsView: View {
     question = ""
     replyingTo = nil
     Task { await thread.askSide(text, sideThreadId: side) }
-  }
-}
-
-/// Which transcript row is under the pointer (it shows its message actions)
-/// and which one's text is selectable (the last one hovered). Each row
-/// observes only its own flags, so the pointer crossing rows while the reader
-/// scrolls re-renders those two rows, not the whole transcript.
-@MainActor final class TranscriptHover {
-  @Observable final class Row {
-    var hovered = false
-    var selectable = false
-  }
-
-  private var rows: [String: Row] = [:]
-  private var hovered: String?
-  private var selectable: String?
-
-  func row(_ id: String) -> Row {
-    if let row = rows[id] { return row }
-    let row = Row()
-    row.hovered = hovered == id
-    row.selectable = selectable == id
-    rows[id] = row
-    return row
-  }
-
-  func pointer(_ inside: Bool, row id: String) {
-    if inside {
-      if hovered != id { set(\.hovered, from: hovered, to: id); hovered = id }
-      if selectable != id { set(\.selectable, from: selectable, to: id); selectable = id }
-    } else if hovered == id {
-      set(\.hovered, from: id, to: nil)
-      hovered = nil
-    }
-  }
-
-  private func set(_ flag: ReferenceWritableKeyPath<Row, Bool>, from old: String?, to new: String?) {
-    if let old { rows[old]?[keyPath: flag] = false }
-    if let new { row(new)[keyPath: flag] = true }
-  }
-}
-
-private struct HoverableRow<Content: View>: View {
-  let state: TranscriptHover.Row
-  @ViewBuilder let content: (Bool) -> Content
-
-  var body: some View {
-    content(state.hovered)
-      .environment(\.transcriptSelectable, state.selectable)
-      .environment(\.transcriptRowHovered, state.hovered)
   }
 }
