@@ -316,6 +316,8 @@ final class DecoratedBlock: NSTextBlock {
   init(_ decoration: Decoration) {
     self.decoration = decoration
     super.init()
+    // Without a width, TextKit 1 drops a block that spans several paragraphs.
+    setValue(100, type: .percentageValueType, for: .width)
   }
 
   @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
