@@ -110,14 +110,7 @@ struct ComposerView: View {
       if !collapsed { footer }
     }
     .animation(.snappy(duration: 0.18), value: collapsed)
-    .background {
-      RoundedRectangle(cornerRadius: Zoom.px(24), style: .continuous)
-        .fill(Theme.card)
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.1), radius: 14, y: 8)
-    }
-    .overlay {
-      RoundedRectangle(cornerRadius: Zoom.px(24), style: .continuous).strokeBorder(Theme.composerOutline)
-    }
+    .modifier(ComposerSurface(dark: colorScheme == .dark))
     .overlay(alignment: .topLeading) {
       if !suggestions.isEmpty {
         suggestionMenu.alignmentGuide(.top) { $0[.bottom] + 8 }
@@ -1090,6 +1083,23 @@ struct AttachmentThumb: View {
     .task {
       guard attachment.isImage, image == nil, let connection else { return }
       image = await AttachmentImages.image(id: attachment.id, name: attachment.name, mimeType: attachment.mimeType, connection: connection)
+    }
+  }
+}
+
+/// Liquid Glass where the system has it, like the sidebar's thread card; the
+/// web's card with an outline and shadow before macOS 26.
+private struct ComposerSurface: ViewModifier {
+  let dark: Bool
+
+  func body(content: Content) -> some View {
+    let shape = RoundedRectangle(cornerRadius: Zoom.px(24), style: .continuous)
+    if #available(macOS 26, *) {
+      content.glassEffect(.regular, in: shape)
+    } else {
+      content
+        .background { shape.fill(Theme.card).shadow(color: .black.opacity(dark ? 0 : 0.1), radius: 14, y: 8) }
+        .overlay { shape.strokeBorder(Theme.composerOutline) }
     }
   }
 }
