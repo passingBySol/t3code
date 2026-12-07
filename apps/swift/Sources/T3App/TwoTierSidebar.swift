@@ -439,41 +439,48 @@ struct MailThreadRow: View, Equatable {
       // A fixed gutter, so titles line up whether or not a row has a dot.
       Color.clear.frame(width: Zoom.px(10), height: Zoom.px(16)).overlay { dot(selected: selected) }
       VStack(alignment: .leading, spacing: Zoom.px(2)) {
-        HStack(alignment: .firstTextBaseline, spacing: Zoom.px(6)) {
-          Text(thread.title).font(.scaled(13, weight: .semibold)).lineLimit(1)
-            .foregroundStyle(selected ? .white : shelf == .settled ? .secondary : .primary)
-          Spacer(minLength: Zoom.px(4))
-          if shelf == .pinned { Image(systemName: "pin.fill").font(.scaled(9)).accessibilityLabel("Pinned") }
-          if shelf == .snoozed { Image(systemName: "moon.zzz").font(.scaled(10)).accessibilityLabel("Snoozed") }
-          Text(thread.running ? "Working…" : time).font(.scaled(11)).monospacedDigit()
+        Text(thread.title).font(.scaled(13, weight: .semibold)).lineLimit(1)
+          .foregroundStyle(selected ? .white : shelf == .settled ? .secondary : .primary)
+        if project != nil || thread.branch != nil || thread.needsAttention {
+          HStack(spacing: Zoom.px(4)) {
+            if let project { Text(project).lineLimit(1).layoutPriority(1) }
+            if let branch = thread.branch {
+              if project != nil { Text("·") }
+              Image(systemName: "arrow.triangle.branch").font(.scaled(10))
+              Text(branch).lineLimit(1).truncationMode(.middle)
+            }
+            if thread.needsAttention {
+              Text(thread.status == "input" ? "Needs input" : "Needs approval")
+                .font(.scaled(10, weight: .medium))
+                .padding(.horizontal, Zoom.px(5)).padding(.vertical, 1)
+                .background(selected ? .white.opacity(0.2) : Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                .foregroundStyle(selected ? .white : .orange)
+            }
+          }
+          .font(.scaled(11))
+          .foregroundStyle(muted)
         }
-        .foregroundStyle(muted)
-        HStack(spacing: Zoom.px(4)) {
-          if let project { Text(project).lineLimit(1).layoutPriority(1) }
-          if let branch = thread.branch {
-            if project != nil { Text("·") }
-            Image(systemName: "arrow.triangle.branch").font(.scaled(10))
-            Text(branch).lineLimit(1).truncationMode(.middle)
-          }
-          if thread.needsAttention {
-            Text(thread.status == "input" ? "Needs input" : "Needs approval")
-              .font(.scaled(10, weight: .medium))
-              .padding(.horizontal, Zoom.px(5)).padding(.vertical, 1)
-              .background(selected ? .white.opacity(0.2) : Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-              .foregroundStyle(selected ? .white : .orange)
-          }
-          Spacer(minLength: 0)
-          if let pr = thread.pullRequest {
-            Label(pr.text, systemImage: pr.icon).labelStyle(.titleAndIcon).monospacedDigit()
-              .foregroundStyle(selected ? .white : pr.color)
-          }
-        }
-        .font(.scaled(11))
-        .foregroundStyle(muted)
         if let preview = thread.preview, !preview.isEmpty {
           Text(preview).font(.scaled(12)).lineLimit(2).foregroundStyle(muted)
         }
       }
+      Spacer(minLength: Zoom.px(4))
+      // Time and PR stack in their own column, so the PR badge needs no row of its own.
+      VStack(alignment: .trailing, spacing: Zoom.px(4)) {
+        HStack(spacing: Zoom.px(4)) {
+          if shelf == .pinned { Image(systemName: "pin.fill").font(.scaled(9)).accessibilityLabel("Pinned") }
+          if shelf == .snoozed { Image(systemName: "moon.zzz").font(.scaled(10)).accessibilityLabel("Snoozed") }
+          Text(thread.running ? "Working…" : time).monospacedDigit()
+        }
+        if let pr = thread.pullRequest {
+          Label(pr.text, systemImage: pr.icon).labelStyle(.titleAndIcon).monospacedDigit()
+            .foregroundStyle(selected ? .white : pr.color)
+        }
+      }
+      .font(.scaled(11))
+      .foregroundStyle(muted)
+      .padding(.top, Zoom.px(2))
+      .fixedSize()
     }
     .padding(.vertical, Zoom.px(5))
     .accessibilityElement(children: .combine)
