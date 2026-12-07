@@ -26,6 +26,8 @@ struct TranscriptDocument: NSViewRepresentable {
     var trailingActions = false
     /// Context menu items, after `actions`.
     var menu: [TranscriptMenuItem] = []
+    /// The assistant message this text renders; a selection in it can be cited.
+    var citeMessageId: String?
   }
 
   struct Layout: Equatable {
@@ -64,6 +66,9 @@ struct TranscriptDocument: NSViewRepresentable {
   var jump: (String) -> Void = { _ in }
   /// Whether the reader is at the latest message; the composer rests while they read back.
   var onFollowing: (Bool) -> Void = { _ in }
+  /// Where a citation of this transcript points, and what takes it (the composer).
+  var citeSource: (environmentId: String, threadId: String)?
+  var onCite: (AssistantCitation) -> Void = { _ in }
   /// The reader neared the top while a loader segment is present.
   let reachedTop: () -> Void
 
@@ -112,6 +117,10 @@ struct TranscriptDocument: NSViewRepresentable {
       }
     }
     private var onFollowing: (Bool) -> Void = { _ in }
+    private var citeSource: (environmentId: String, threadId: String)?
+    private var onCite: (AssistantCitation) -> Void = { _ in }
+    private let citeButton = NSHostingView(rootView: CiteButton(action: {}))
+    private var pendingCitation: AssistantCitation?
     /// Set while this coordinator moves content, so the bounds observer does
     /// not mistake it for the reader scrolling.
     private var adjusting = false
@@ -151,6 +160,10 @@ struct TranscriptDocument: NSViewRepresentable {
       textView.extraMenu = { [weak self] point in self?.menuItems(at: point) ?? [] }
       actionsBar.isHidden = true
       textView.addSubview(actionsBar)
+      citeButton.isHidden = true
+      citeButton.rootView = CiteButton { [weak self] in self?.cite() }
+      textView.addSubview(citeButton)
+      textView.selectionSettled = { [weak self] in self?.updateCiteButton() }
 
       scrollView.documentView = textView
       scrollView.addSubview(rail)
@@ -174,6 +187,8 @@ struct TranscriptDocument: NSViewRepresentable {
     func update(_ next: TranscriptDocument) {
       reachedTop = next.reachedTop
       onFollowing = next.onFollowing
+      citeSource = next.citeSource
+      onCite = next.onCite
       connection = next.connection
       rail.select = next.jump
       if next.layout != layout {
@@ -410,6 +425,63 @@ struct TranscriptDocument: NSViewRepresentable {
 
     // MARK: Geometry
 
+    // MARK: Citations
+
+    /// AssistantSelectionToolbar: a settled selection inside one assistant
+    /// message offers "Cite" under its last line.
+    func textViewDidChangeSelection(_ notification: Notification) {
+      // A drag shows the button once the mouse is up (`selectionSettled`).
+      if NSApp.currentEvent?.type == .leftMouseDragged || NSApp.currentEvent?.type == .leftMouseDown {
+        citeButton.isHidden = true
+        return
+      }
+      updateCiteButton()
+    }
+
+    private func updateCiteButton() {
+      pendingCitation = citation(for: textView.selectedRange())
+      guard pendingCitation != nil else {
+        citeButton.isHidden = true
+        return
+      }
+      let selection = textView.selectedRange()
+      let last = layoutManager.glyphRange(forCharacterRange: NSRange(location: NSMaxRange(selection) - 1, length: 1), actualCharacterRange: nil)
+      let rect = layoutManager.boundingRect(forGlyphRange: last, in: container)
+        .offsetBy(dx: textView.textContainerOrigin.x, dy: textView.textContainerOrigin.y)
+      let size = citeButton.fittingSize
+      let x = min(max(rect.maxX - size.width / 2, 0), textView.bounds.width - size.width)
+      citeButton.frame = NSRect(origin: NSPoint(x: x, y: rect.maxY + 6), size: size)
+      citeButton.isHidden = false
+    }
+
+    private func citation(for selection: NSRange) -> AssistantCitation? {
+      guard let source = citeSource, selection.length > 0, let index = segmentIndex(atCharacter: selection.location),
+        let messageId = segmentsById[placed[index].id]?.citeMessageId
+      else { return nil }
+      let start = starts[index]
+      let end = start + placed[index].length
+      guard NSMaxRange(selection) <= end else { return nil }
+      let string = storage.string as NSString
+      let text = string.substring(with: selection)
+      guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf16.count <= AssistantCitation.maxText
+      else { return nil }
+      let before = max(start, selection.location - AssistantCitation.context)
+      let after = min(end, NSMaxRange(selection) + AssistantCitation.context)
+      return AssistantCitation(
+        environmentId: source.environmentId, threadId: source.threadId, messageId: messageId, text: text,
+        start: selection.location - start, end: NSMaxRange(selection) - start,
+        prefix: string.substring(with: NSRange(location: before, length: selection.location - before)),
+        suffix: string.substring(with: NSRange(location: NSMaxRange(selection), length: after - NSMaxRange(selection))))
+    }
+
+    private func cite() {
+      guard let citation = pendingCitation else { return }
+      onCite(citation)
+      textView.setSelectedRange(NSRange(location: NSMaxRange(textView.selectedRange()), length: 0))
+      citeButton.isHidden = true
+    }
+
+
     private func segmentIndex(atCharacter character: Int) -> Int? {
       guard !starts.isEmpty else { return nil }
       var (low, high) = (0, starts.count - 1)
@@ -636,7 +708,14 @@ struct TranscriptDocument: NSViewRepresentable {
 final class TranscriptTextView: NSTextView {
   var hover: (NSPoint?) -> Void = { _ in }
   var extraMenu: (NSPoint) -> [NSMenuItem] = { _ in [] }
+  /// After a drag selection ends: NSTextView tracks the drag inside `mouseDown`.
+  var selectionSettled: () -> Void = {}
   private var tracking: NSTrackingArea?
+
+  override func mouseDown(with event: NSEvent) {
+    super.mouseDown(with: event)
+    selectionSettled()
+  }
 
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
@@ -751,5 +830,20 @@ private struct WidgetHover<Content: View>: View {
       .environment(\.transcriptSelectable, hovered)
       .environment(\.transcriptRowHovered, hovered)
       .onHover { hovered = $0 }
+  }
+}
+
+/// The "Cite" chip a selection in an assistant message offers.
+private struct CiteButton: View {
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Label("Cite", systemImage: "quote.opening").font(.scaled(12, weight: .medium))
+        .padding(.horizontal, Zoom.px(10)).padding(.vertical, Zoom.px(5))
+        .glassCard(cornerRadius: Zoom.px(8))
+    }
+    .buttonStyle(.plain)
+    .help("Cite selection in composer")
   }
 }

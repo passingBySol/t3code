@@ -141,7 +141,7 @@ import T3Core
   private func preview(_ index: Int) -> PromptRailState.Preview {
     let item = items[index]
     return .init(
-      index: index, user: PromptRail.compact(item.userText) ?? "User message",
+      index: index, user: PromptRail.compact(AssistantCitation.plain(item.userText)) ?? "User message",
       reply: PromptRail.replyPreview(item.assistantText))
   }
 

@@ -128,6 +128,19 @@ struct ThreadView: View {
 
   /// MessagesTimeline's minimap `onSelect`: the prompt's top 24px below the
   /// viewport's, paging it into the window first if needed.
+  /// A citation chip's target: the quoted message, unfolded if a finished turn hides it.
+  private func jump(toMessage messageId: String) {
+    guard let row = model.rows.first(where: { $0.messageId == messageId && $0.kind == .assistant }) else { return }
+    if let folded = model.timeline.first(where: { $0.fold?.hidden.contains { $0.id == row.id } == true }) {
+      expanded.insert(folded.id)
+      guard let position = model.timeline.firstIndex(where: { $0.id == folded.id }) else { return }
+      window = max(window, model.timeline.count - position)
+      reveal = TranscriptDocument.Reveal(id: row.id, serial: (reveal?.serial ?? 0) + 1, top: Zoom.px(24))
+      return
+    }
+    jump(to: row.id)
+  }
+
   private func jump(to id: String) {
     guard let position = model.timeline.firstIndex(where: { $0.id == id }) else { return }
     window = max(window, model.timeline.count - position)
@@ -193,7 +206,9 @@ struct ThreadView: View {
             ? TranscriptDocument.Find(
               query: findQuery.trimmingCharacters(in: .whitespacesAndNewlines), rows: found.rows, active: found.entryId)
             : TranscriptDocument.Find(),
-          connection: connection, prompts: prompts, jump: jump(to:), onFollowing: { following = $0 }
+          connection: connection, prompts: prompts, jump: jump(to:), onFollowing: { following = $0 },
+          citeSource: context.environmentId.isEmpty ? nil : (context.environmentId, model.threadId),
+          onCite: { citation in NotificationCenter.default.post(name: .composerCite, object: nil, userInfo: ["citation": citation]) }
         ) {
           Task {
             // Everything loaded is already on screen: page in older history.
@@ -477,7 +492,7 @@ struct ThreadView: View {
           text.caption("Sent by another agent", action: sender.map { sender in { openThread(sender) } })
         }
         if row.inputIntent == "steer" || row.inputIntent == "promoted_queued_to_steer" { text.caption("↳ Steer") }
-        if !row.body.isEmpty { text.bubble(row.body) }
+        if !row.body.isEmpty { text.bubble(row.body) { jump(toMessage: $0.messageId) } }
       }, actions: actions, trailingActions: true))
       return segments
     case _ where row.hasOutput:
@@ -515,7 +530,7 @@ struct ThreadView: View {
       default:
         text.notice(title: row.title, body: row.body)
       }
-    }, actions: actions)]
+    }, actions: actions, citeMessageId: row.kind == .assistant && !row.streaming ? row.messageId : nil)]
   }
 
   @ViewBuilder private func dividerRow(_ row: TranscriptRow) -> some View {

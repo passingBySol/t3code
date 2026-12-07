@@ -226,12 +226,27 @@ struct TranscriptMenuItem {
 
   /// The web's user bubble: right-aligned, at most 80% of the content width,
   /// as wide as its longest line.
-  mutating func bubble(_ value: String) {
+  /// A user message; each `[Assistant quote](…)` in it shows as a chip that opens the quoted message.
+  mutating func bubble(_ value: String, cite: ((AssistantCitation) -> Void)? = nil) {
     let font = body
     let pad = style.px(12)
     let widest = min(Theme.chatContentMaxWidth * 0.8, style.laneWidth) - 2 * pad
     let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: foreground]
-    let natural = NSAttributedString(string: value, attributes: attributes)
+    let content = NSMutableAttributedString()
+    for part in AssistantCitation.parts(of: value) {
+      switch part {
+      case .text(let text):
+        content.append(NSAttributedString(string: text, attributes: attributes))
+      case .citation(let citation):
+        var chip: [NSAttributedString.Key: Any] = [
+          .font: style.font(12, weight: .medium), .foregroundColor: muted,
+          .backgroundColor: muted.withAlphaComponent(0.12), .toolTip: citation.text,
+        ]
+        if let cite { chip[.link] = link { cite(citation) } }
+        content.append(NSAttributedString(string: "\u{00A0}❝\u{00A0}\(citation.label)\u{00A0}", attributes: chip))
+      }
+    }
+    let natural = content
       .boundingRect(with: CGSize(width: max(widest, 1), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin])
       .width.rounded(.up) + 1
     let width = min(natural, widest)
@@ -241,7 +256,7 @@ struct TranscriptMenuItem {
       block.setWidth(pad, type: .absoluteValueType, for: .padding, edge: edge)
     }
     block.setWidth(max(0, style.laneWidth - width - 2 * pad), type: .absoluteValueType, for: .margin, edge: .minX)
-    append(NSAttributedString(string: value, attributes: attributes), paragraph(lineSpacing: style.px(5)) { $0.textBlocks = [block] })
+    append(content, paragraph(lineSpacing: style.px(5)) { $0.textBlocks = [block] })
   }
 
   /// A small right-aligned caption line, as over a user bubble.

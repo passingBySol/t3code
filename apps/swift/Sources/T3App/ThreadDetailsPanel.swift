@@ -4,6 +4,8 @@ import T3Core
 
 /// What the thread view needs from its environment and project.
 struct ThreadContext {
+  /// `server.getConfig` `environment.environmentId`, for citations.
+  var environmentId = ""
   var projectTitle = ""
   var environmentLabel = ""
   /// `server.getConfig` `availableEditors`.

@@ -31,6 +31,8 @@ struct ComposerView: View {
   let onInteractionMode: (String) -> Void
   @State private var draft = ""
   @State private var images: [ImageDraft] = []
+  /// Quoted spans of assistant messages, sent ahead of the text (AssistantCitationChip).
+  @State private var citations: [AssistantCitation] = []
   @State private var rejected: String?
   @State private var suggestions: [ComposerSuggestion] = []
   @State private var pasteMonitor: Any?
@@ -65,8 +67,10 @@ struct ComposerView: View {
   var resting = false
   /// ChatComposer's resting layout: an empty, unfocused composer shrinks to one
   /// row while the reader is scrolled back, and grows again at the bottom or on a click.
-  private var collapsed: Bool { resting && !focused && draft.isEmpty && images.isEmpty && rejected == nil }
-  private var canSend: Bool { canSubmit && (hasText || !images.isEmpty) }
+  private var collapsed: Bool {
+    resting && !focused && draft.isEmpty && images.isEmpty && citations.isEmpty && rejected == nil
+  }
+  private var canSend: Bool { canSubmit && (hasText || !images.isEmpty || !citations.isEmpty) }
 
   private var handoff: PendingHandoff? {
     settings.flatMap { PendingHandoff(from: handoffFrom, to: $0.modelSelection, providers: providers) }
@@ -86,7 +90,8 @@ struct ComposerView: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: Zoom.px(8)) {
         VStack(alignment: .leading, spacing: Zoom.px(12)) {
-          if !images.isEmpty || rejected != nil { attachmentStrip }
+          if !citations.isEmpty { citationStrip }
+        if !images.isEmpty || rejected != nil { attachmentStrip }
           editor
         }
         if collapsed {
@@ -101,6 +106,11 @@ struct ComposerView: View {
       .contentShape(Rectangle())
       .onTapGesture { focused = true }
       // A browser panel element pick (PreviewCapture.swift).
+      .onReceive(NotificationCenter.default.publisher(for: .composerCite)) { note in
+        guard let citation = note.userInfo?["citation"] as? AssistantCitation, !citations.contains(citation) else { return }
+        citations.append(citation)
+        focused = true
+      }
       .onReceive(NotificationCenter.default.publisher(for: .composerInsert)) { note in
         let text = note.userInfo?["text"] as? String ?? ""
         draft += (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + text
@@ -488,15 +498,42 @@ struct ComposerView: View {
   }
 
   private func submit(_ action: @escaping (String, [ImageDraft]) async -> Bool) {
-    let (text, attached) = (draft, images)
+    let (text, attached, cited) = (draft, images, citations)
     draft = ""
     images = []
+    citations = []
     rejected = nil
+    // The web serializes each chip where it sits; these lead the prompt.
+    let prompt = (cited.map(\.serialized) + [text]).filter { !$0.isEmpty }.joined(separator: " ")
     Task {
-      guard !(await action(text, attached)) else { return }
+      guard !(await action(prompt, attached)) else { return }
       let current = draft.trimmingCharacters(in: .whitespacesAndNewlines)
       draft = current.isEmpty ? text : text + "\n\n" + draft
       images = attached + images
+      citations = cited + citations
+    }
+  }
+
+  private var citationStrip: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: Zoom.px(6)) {
+        ForEach(citations) { citation in
+          HStack(spacing: Zoom.px(4)) {
+            Image(systemName: "quote.opening").font(.scaled(10))
+            Text(citation.label).lineLimit(1)
+            Button { citations.removeAll { $0 == citation } } label: {
+              Image(systemName: "xmark").font(.scaled(9, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove quote")
+          }
+          .font(Theme.Text.xs)
+          .foregroundStyle(Theme.mutedForeground)
+          .padding(.horizontal, Zoom.px(8)).padding(.vertical, Zoom.px(4))
+          .background(Theme.mutedForeground.opacity(0.12), in: Capsule())
+          .help(citation.text)
+        }
+      }
     }
   }
 
@@ -998,7 +1035,7 @@ struct QueueView: View {
             }
             Button("Cancel") { editing = nil }
           } else {
-            Text(entry.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Text(AssistantCitation.plain(entry.text)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             if queue.canReorder {
               Button { Task { await thread.moveQueued(entry.runId, before: index > 0 ? queue.queued[index - 1].runId : nil) } } label: {
                 Image(systemName: "arrow.up")

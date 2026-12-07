@@ -327,6 +327,7 @@ struct RootView: View {
       ThreadView(
         model: thread, providers: model.providers,
         context: ThreadContext(
+          environmentId: model.config["environment"]?["environmentId"]?.string ?? "",
           projectTitle: thread.projectId.flatMap { model.project($0)?["title"]?.string } ?? "",
           environmentLabel: model.label,
           editors: model.config["availableEditors"]?.array?.compactMap(\.string) ?? [],
