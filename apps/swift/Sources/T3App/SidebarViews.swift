@@ -571,7 +571,6 @@ struct ShelfDivider: View {
 struct SidebarFooter: View {
   let model: AppModel
   let addServer: () -> Void
-  @State private var showingUsage = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: Zoom.px(4)) {
@@ -586,7 +585,9 @@ struct SidebarFooter: View {
         SidebarIconButton(icon: "arrow.triangle.pull", label: "Pull requests") {
           NotificationCenter.default.post(name: .showPullRequests, object: nil)
         }
-        SidebarIconButton(icon: "chart.bar", label: "Usage") { showingUsage = true }
+        SidebarIconButton(icon: "chart.bar", label: "Usage") {
+          NotificationCenter.default.post(name: .showSettings, object: SettingsPage.usage)
+        }
         Spacer()
         SidebarIconButton(icon: "folder.badge.plus", label: "Add project") {
           NotificationCenter.default.post(name: .addProject, object: nil)
@@ -600,14 +601,6 @@ struct SidebarFooter: View {
     .padding(Zoom.px(8))
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Theme.sidebar)
-    .sheet(isPresented: $showingUsage) {
-      VStack(alignment: .trailing) {
-        UsageSettingsView(model: model)
-        Button("Done") { showingUsage = false }.keyboardShortcut(.defaultAction)
-      }
-      .padding()
-      .frame(minWidth: Zoom.px(560), minHeight: Zoom.px(440))
-    }
   }
 }
 

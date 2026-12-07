@@ -69,8 +69,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     }
   }
 
-  /// SettingsScopeSentence.tsx hides the scope on device-only pages.
-  var serverScoped: Bool { ![.appearance, .connections, .archive].contains(self) }
+  /// SettingsScopeSentence.tsx hides the scope on device-only pages; Usage filters environments itself.
+  var serverScoped: Bool { ![.appearance, .connections, .archive, .usage].contains(self) }
 }
 
 extension Notification.Name {
@@ -200,7 +200,7 @@ struct SettingsDetail: View {
           .padding(.horizontal, 24)
           .padding(.top, 24)
           .padding(.bottom, 48)
-          .frame(maxWidth: page == .providers ? 1024 : 896)
+          .frame(maxWidth: page == .usage ? 1120 : page == .providers ? 1024 : 896)
           .frame(maxWidth: .infinity)
         }
       }
@@ -241,7 +241,7 @@ struct SettingsDetail: View {
     case .storage: StorageSettingsView(model: model)
     case .connections: ConnectionsSettingsView(model: model)
     case .archive: EmptyView()
-    case .usage: UsageSettingsView(model: model)
+    case .usage: UsageView(state: state)
     case .diagnostics: DiagnosticsSettingsView(model: model)
     case .server:
       LocalServerSettingsView(backend: state.localBackend)
