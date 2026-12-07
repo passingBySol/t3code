@@ -164,54 +164,22 @@ enum PaletteIntent {
     refreshBackdrop(in: frame)
   }
 
-  /// Captures the window without the overlay, blurs and dims it, and leaves
-  /// the traffic lights uncovered so they stay crisp and clickable.
+  /// Blurs and dims the window behind the overlay with a live backdrop filter,
+  /// leaving the traffic lights uncovered so they stay crisp and clickable.
+  /// A snapshot of the window took seconds on a large one; the compositor
+  /// blurs only while the palette is open and only when what's behind changes.
   private func refreshBackdrop(in frame: NSView) {
-    guard let overlay, let window = frame.window else { return }
-    let start = CACurrentMediaTime()
-    overlay.isHidden = true
-    defer { overlay.isHidden = false }
-    guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return }
-    frame.cacheDisplay(in: frame.bounds, to: rep)
-    guard let snapshot = rep.cgImage else { return }
-    let captured = CACurrentMediaTime()
-    let scale = CGFloat(snapshot.width) / max(frame.bounds.width, 1)
+    guard let overlay, let window = frame.window, let layer = overlay.layer else { return }
     let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-    let holes = buttons.compactMap { window.standardWindowButton($0) }.filter { !$0.isHidden }
+    overlay.holes = buttons.compactMap { window.standardWindowButton($0) }.filter { !$0.isHidden }
       .map { $0.convert($0.bounds, to: frame).insetBy(dx: -1, dy: -1) }
-    overlay.holes = holes
     let dark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     var tint = NSColor.windowBackgroundColor.cgColor
     window.effectiveAppearance.performAsCurrentDrawingAppearance { tint = NSColor(Theme.background).cgColor }
-    overlay.layer?.contents = Self.backdrop(
-      snapshot, sigma: Self.blurRadius * scale, tint: tint.copy(alpha: dark ? 0.64 : 0.6) ?? tint,
-      holes: holes.map { CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale) },
-      flipped: frame.isFlipped)
-    overlay.layer?.contentsGravity = .resize
-    let ms = { (from: CFTimeInterval, to: CFTimeInterval) in Int((to - from) * 1000) }
-    Debug.trace(
-      "palette backdrop \(snapshot.width)x\(snapshot.height): capture \(ms(start, captured)) ms, blur \(ms(captured, CACurrentMediaTime())) ms")
-  }
-
-  private static let context = CIContext(options: [.cacheIntermediates: false])
-
-  private static func backdrop(_ image: CGImage, sigma: CGFloat, tint: CGColor, holes: [CGRect], flipped: Bool) -> CGImage? {
-    let input = CIImage(cgImage: image)
-    let blurred = input.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: input.extent)
-    guard let blurredImage = context.createCGImage(blurred, from: input.extent),
-      let space = CGColorSpace(name: CGColorSpace.sRGB),
-      let canvas = CGContext(
-        data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-    else { return nil }
-    let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-    canvas.draw(blurredImage, in: bounds)
-    canvas.setFillColor(tint)
-    canvas.fill(bounds)
-    for hole in holes {
-      canvas.clear(flipped ? CGRect(x: hole.minX, y: bounds.height - hole.maxY, width: hole.width, height: hole.height) : hole)
-    }
-    return canvas.makeImage()
+    layer.backgroundColor = tint.copy(alpha: dark ? 0.64 : 0.6) ?? tint
+    overlay.layerUsesCoreImageFilters = true
+    let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: Self.blurRadius])
+    layer.backgroundFilters = blur.map { [$0] }
   }
 }
 
@@ -226,6 +194,16 @@ final class PaletteOverlayView: NSView {
 
   /// The web's viewport: 10% of the window height from the top, at least 16 points.
   override func layout() {
+    // The traffic lights keep their spot from the top, so their holes move as the window resizes.
+    onResize?()
+    let mask = CAShapeLayer()
+    mask.frame = bounds
+    let path = CGMutablePath()
+    path.addRect(bounds)
+    for hole in holes { path.addRect(hole) }
+    mask.path = path
+    mask.fillRule = .evenOdd
+    layer?.mask = mask
     let top = max(16, (bounds.height * 0.1).rounded())
     if panelTop?.constant != top {
       panelTop?.constant = top
@@ -247,8 +225,4 @@ final class PaletteOverlayView: NSView {
     holes.contains { $0.contains(point) } ? nil : super.hitTest(point)
   }
 
-  override func viewDidEndLiveResize() {
-    super.viewDidEndLiveResize()
-    onResize?()
-  }
 }
