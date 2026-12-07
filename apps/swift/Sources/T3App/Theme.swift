@@ -144,7 +144,8 @@ struct GlassCard: ViewModifier {
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     if #available(macOS 26, *) {
-      content.glassEffect(.regular, in: shape)
+      // Glass as a background layer, so the content keeps its own layout and alignment guides.
+      content.background { Color.clear.glassEffect(.regular, in: shape) }
     } else {
       content.background(Theme.card, in: shape).overlay(shape.strokeBorder(Theme.border))
         .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
