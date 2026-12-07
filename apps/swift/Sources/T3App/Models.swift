@@ -1114,6 +1114,8 @@ final class ThreadModel {
       } catch {
         // A dropped connection shows once, in the environment's reconnecting banner.
         if case .closed? = error as? RpcError { return }
+        // A reconnect cancels the old subscription while this model lives on.
+        if error is CancellationError { return }
         self?.error = "\(error)"
       }
     }

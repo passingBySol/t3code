@@ -75,7 +75,7 @@ final class TerminalSession {
           for event in events { self?.apply(event) }
         }
       } catch {
-        if !Task.isCancelled { self?.error = "\(error)" }
+        if !Task.isCancelled, !(error is CancellationError) { self?.error = "\(error)" }
       }
     }
     let (stream, continuation) = AsyncStream<Outgoing>.makeStream()
@@ -175,6 +175,8 @@ final class TerminalSession {
     do {
       _ = try await connection.call(method, payload: .object(input))
       error = nil
+    } catch is CancellationError {
+      // Closing or restarting the pane cancels its writes; that is no failure.
     } catch {
       self.error = "\(error)"
     }
