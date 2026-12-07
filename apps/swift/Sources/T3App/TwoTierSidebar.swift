@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import T3Core
+import T3Net
 
 /// What the thread list (tier 2) shows: a smart list across every server, or one project.
 enum SidebarSource: Hashable {
@@ -135,9 +136,14 @@ struct SourcesSidebar: View {
   private func projectRow(_ section: ProjectSection, color: UInt32?) -> some View {
     let owner = state.owner(of: section)
     let attention = section.everyThread.filter(\.needsAttention).count
+    let project = owner?.project(section.representative.projectId)
     return ProjectSourceRow(
       title: section.title, color: color, count: attention > 0 ? attention : section.open.count, alert: attention > 0,
-      otherServers: section.otherEnvironments
+      otherServers: section.otherEnvironments,
+      emoji: project?["projectIcon"]?["kind"]?.string == "emoji" ? project?["projectIcon"]?["emoji"]?.string : nil,
+      favicon: project?["workspaceRoot"]?.string.flatMap { root in
+        owner?.viewConnection.map { ProjectFavicons.Source(connection: $0, root: root, path: project?["faviconPath"]?.string) }
+      }
     )
     .tag(SidebarSource.project(section.id))
     .popover(
@@ -293,15 +299,13 @@ private struct ProjectSourceRow: View {
   let count: Int
   let alert: Bool
   let otherServers: [String]
+  let emoji: String?
+  let favicon: ProjectFavicons.Source?
+  @State private var image: NSImage?
 
   var body: some View {
     HStack(spacing: Zoom.px(8)) {
-      Text(title.first.map { String($0).uppercased() } ?? "?")
-        .font(.scaled(10, weight: .bold))
-        .foregroundStyle(.white)
-        .frame(width: Zoom.px(18), height: Zoom.px(18))
-        .background(color.map { Color(hex: $0) } ?? ProjectMonogram.identity(title).1, in: RoundedRectangle(cornerRadius: Zoom.px(5)))
-        .accessibilityHidden(true)
+      tile.frame(width: Zoom.px(18), height: Zoom.px(18)).accessibilityHidden(true)
       Text(title).lineLimit(1)
       if !otherServers.isEmpty {
         Image(systemName: "server.rack").font(.scaled(9)).foregroundStyle(.secondary)
@@ -311,6 +315,65 @@ private struct ProjectSourceRow: View {
       if count > 0 { CountBadge(count: count, alert: alert) }
     }
     .font(.scaled(13))
+    .task(id: favicon) {
+      guard emoji == nil, let favicon else { return }
+      image = await ProjectFavicons.image(favicon)
+    }
+  }
+
+  /// ProjectFavicon.tsx: an emoji override, then the repository's own icon, then the letter.
+  @ViewBuilder private var tile: some View {
+    if let emoji {
+      Text(emoji).font(.scaled(13))
+    } else if let image {
+      Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: Zoom.px(4)))
+    } else {
+      Text(title.first.map { String($0).uppercased() } ?? "?")
+        .font(.scaled(10, weight: .bold))
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(color.map { Color(hex: $0) } ?? ProjectMonogram.identity(title).1, in: RoundedRectangle(cornerRadius: Zoom.px(5)))
+    }
+  }
+}
+
+/// Project icons the server finds in the repository (`assets.createUrl`
+/// `project-favicon`), fetched once per server and workspace root.
+@MainActor
+enum ProjectFavicons {
+  struct Source: Hashable {
+    let connection: RpcConnection
+    let root: String
+    let path: String?
+
+    static func == (a: Source, b: Source) -> Bool { a.connection === b.connection && a.root == b.root && a.path == b.path }
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(ObjectIdentifier(connection))
+      hasher.combine(root)
+      hasher.combine(path)
+    }
+  }
+
+  /// A project without an icon is cached as `nil`, so it is asked about once.
+  private static var cache: [Source: NSImage?] = [:]
+
+  static func image(_ source: Source) async -> NSImage? {
+    if let hit = cache[source] { return hit }
+    var resource: [String: JSON] = ["_tag": "project-favicon", "cwd": .string(source.root)]
+    if let path = source.path { resource["path"] = .string(path) }
+    guard let result = try? await source.connection.call("assets.createUrl", payload: ["resource": .object(resource)]),
+      let relative = result["relativeUrl"]?.string, let url = source.connection.resolve(relative)
+    else { return nil }
+    // packages/shared/src/projectFavicon.ts: the server names a missing icon with this marker.
+    guard url.lastPathComponent != "project-favicon-missing",
+      let (data, _) = try? await URLSession.shared.data(from: url), let image = NSImage(data: data)
+    else {
+      cache[source] = .some(nil)
+      return nil
+    }
+    cache[source] = image
+    return image
   }
 }
 
