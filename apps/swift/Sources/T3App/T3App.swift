@@ -271,6 +271,7 @@ struct RootView: View {
       }
       .background(TrafficLights(height: TitleBar.height))
       .environment(\.rpcConnection, model.viewConnection)
+      .environment(\.serverCapabilities, model.config["environment"]?["capabilities"] ?? .null)
       .environment(\.environmentConnected, model.phase == .live)
       .shortcutHandlers(handlers(model))
       .onChange(of: state.selectionTag) { state.recordVisit() }
@@ -397,10 +398,20 @@ private struct RpcConnectionKey: EnvironmentKey {
   static let defaultValue: RpcConnection? = nil
 }
 
+private struct ServerCapabilitiesKey: EnvironmentKey {
+  static let defaultValue: JSON = .null
+}
+
 extension EnvironmentValues {
   var rpcConnection: RpcConnection? {
     get { self[RpcConnectionKey.self] }
     set { self[RpcConnectionKey.self] = newValue }
+  }
+
+  /// `server.getConfig` → `environment.capabilities` of the shown environment.
+  var serverCapabilities: JSON {
+    get { self[ServerCapabilitiesKey.self] }
+    set { self[ServerCapabilitiesKey.self] = newValue }
   }
 }
 

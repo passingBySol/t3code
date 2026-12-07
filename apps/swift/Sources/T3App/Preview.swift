@@ -30,9 +30,10 @@ final class PreviewModel {
   @ObservationIgnored private var browsers: [String: LocalBrowser] = [:]
   @ObservationIgnored private var capabilities: JSON = .null
 
-  init(connection: RpcConnection, threadId: String) {
+  init(connection: RpcConnection, threadId: String, capabilities: JSON) {
     self.connection = connection
     self.threadId = threadId
+    self.capabilities = capabilities
   }
 
   var current: JSON? { tabs.first { $0["tabId"]?.string == selected } }
@@ -51,7 +52,10 @@ final class PreviewModel {
   }
 
   private func loadCapabilities() async {
-    capabilities = (try? await connection.call("server.getConfig", payload: [:]))?["environment"]?["capabilities"] ?? .null
+    // The environment's config usually arrived already; asking again costs a large frame per thread.
+    if capabilities.isNull {
+      capabilities = (try? await connection.call("server.getConfig", payload: [:]))?["environment"]?["capabilities"] ?? .null
+    }
     if capabilities["serverBrowser"]?.bool == true { await BrowserProfiles.report(to: connection) }
   }
 
@@ -809,6 +813,7 @@ struct PreviewHost: ViewModifier {
   let threadId: String
   @Binding var shown: Bool
   @Environment(\.rpcConnection) private var connection
+  @Environment(\.serverCapabilities) private var capabilities
   @State private var model: PreviewModel?
   @State private var anchor = WindowAnchor()
 
@@ -830,7 +835,7 @@ struct PreviewHost: ViewModifier {
     .shortcutHandlers(handlers)
     .task(id: connection.map(ObjectIdentifier.init)) {
       guard let connection else { return }
-      let model = PreviewModel(connection: connection, threadId: threadId)
+      let model = PreviewModel(connection: connection, threadId: threadId, capabilities: capabilities)
       self.model = model
       // `T3_PREVIEW_OPEN=<url>` or `server:<url>` opens a tab at launch, for scripted checks.
       if let url = Debug.environment["T3_PREVIEW_OPEN"] {

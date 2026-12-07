@@ -163,6 +163,12 @@ struct SidebarView: View {
     return state.sidebar.first { $0.everyThread.contains { $0.id == thread.id } }?.title
   }
 
+  /// The first rows the list shows, the ones a click is likely to open next. A
+  /// running thread changes too often to keep a copy of.
+  private func prefetchable(_ items: [Item]) -> [ThreadRow] {
+    Array(items.compactMap { if case .thread(let row, _) = $0, !row.running { row } else { nil } }.prefix(20))
+  }
+
   var body: some View {
     let items = items
     VStack(spacing: 0) {
@@ -192,6 +198,13 @@ struct SidebarView: View {
           .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { hoverCard.rowWidth = $0 }
         }
         .onChange(of: state.selectionTag) { _, tag in reveal(tag, proxy: proxy) }
+      }
+    }
+    .task(id: prefetchable(items).map(\.id).sorted()) {
+      // Waits out quick hops between lists before fetching what this one shows.
+      guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+      for (key, rows) in Dictionary(grouping: prefetchable(items), by: \.environment) {
+        state.environment(key)?.prefetch(rows.map(\.threadId))
       }
     }
     .background(Theme.background.ignoresSafeArea())

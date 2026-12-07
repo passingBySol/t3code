@@ -20,6 +20,27 @@ public struct ThreadState: Sendable {
 
   public init() {}
 
+  /// What the client keeps on disk: enough to show the thread and resume after `lastSequence`.
+  public var cached: JSON? {
+    guard let projection, status != .deleted else { return nil }
+    return .object([
+      "projection": projection, "lastSequence": .number(lastSequence),
+      "historyCursor": history.historyCursor.map(JSON.string) ?? .null,
+      "hasMoreHistory": .bool(history.hasMoreHistory),
+      "latestLocalTurnOrdinal": history.latestLocalTurnOrdinal.map(JSON.number) ?? .null,
+    ])
+  }
+
+  public init?(cached: JSON) {
+    guard let projection = cached["projection"], !projection.isNull else { return nil }
+    self.projection = projection
+    lastSequence = cached["lastSequence"]?.number ?? 0
+    history = History(
+      historyCursor: cached["historyCursor"]?.string, hasMoreHistory: cached["hasMoreHistory"]?.bool ?? false,
+      latestLocalTurnOrdinal: cached["latestLocalTurnOrdinal"]?.number)
+    status = .live
+  }
+
   public mutating func apply(items: [JSON]) {
     var events: [JSON] = []
     for item in items {

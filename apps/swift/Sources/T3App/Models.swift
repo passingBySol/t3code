@@ -953,7 +953,9 @@ final class AppModel {
       return
     }
     let resume = resumeCache.firstIndex { $0.id == threadId }.map { resumeCache.remove(at: $0).state }
-    let model = ThreadModel(threadId: threadId, connection: connection, capabilities: capabilities, resume: resume)
+      ?? ThreadCache.load(environment: key, threadId: threadId)
+    let model = ThreadModel(
+      threadId: threadId, environment: key, connection: connection, capabilities: capabilities, resume: resume)
     thread = model
     model.start()
     // Opening a thread marks it read, as the web client does.
@@ -963,6 +965,43 @@ final class AppModel {
   /// Recently left threads, newest last: reopening one shows it at once and
   /// asks the server only for events since, like the web's thread resume cache.
   @ObservationIgnored private var resumeCache: [(id: String, state: ThreadState)] = []
+
+  @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+
+  /// Fetches the listed threads into the disk cache one at a time, so a click
+  /// shows them at once. A thread cached since its last update is skipped; an
+  /// older copy asks only for the events since.
+  func prefetch(_ threadIds: [String]) {
+    prefetchTask?.cancel()
+    guard let connection else { return }
+    let updated = Dictionary(
+      (shell.snapshot?["threads"]?.array ?? []).compactMap { thread in
+        thread.id.map { ($0, thread["updatedAt"]?.string.flatMap(Sidebar.parse) ?? .infinity) }
+      }, uniquingKeysWith: { first, _ in first })
+    let stale = threadIds.filter { id in
+      guard id != selectedThreadId, let updatedAt = updated[id] else { return false }
+      guard let saved = ThreadCache.savedAt(environment: key, threadId: id) else { return true }
+      return updatedAt > saved.timeIntervalSince1970 * 1000
+    }
+    guard !stale.isEmpty else { return }
+    prefetchTask = Task { [key] in
+      for id in stale where !Task.isCancelled {
+        var state = ThreadCache.load(environment: key, threadId: id) ?? ThreadState()
+        var fields: [String: JSON] = [
+          "threadId": .string(id), "requestCompletionMarker": true,
+          "acceptBoundedSnapshot": true, "acceptCompactTurnItems": true,
+        ]
+        if state.projection != nil { fields["afterSequence"] = .number(state.lastSequence) }
+        do {
+          for try await items in connection.stream("orchestration.subscribeThread", payload: .object(fields)) {
+            state.apply(items: items)
+            if items.contains(where: { $0["kind"]?.string == "synchronized" }) { break }
+          }
+        } catch { continue }
+        if !Task.isCancelled { ThreadCache.save(state, environment: key, threadId: id) }
+      }
+    }
+  }
 
   private func remember(_ state: ThreadState, for threadId: String) {
     resumeCache.removeAll { $0.id == threadId }
@@ -1038,13 +1077,17 @@ final class ThreadModel {
   @ObservationIgnored private let capabilities: JSON
   @ObservationIgnored private var task: Task<Void, Never>?
   @ObservationIgnored private var activeRunId: String?
+  @ObservationIgnored private let environment: String
+  @ObservationIgnored private var savedSequence: Double?
 
-  init(threadId: String, connection: RpcConnection, capabilities: JSON, resume: ThreadState? = nil) {
+  init(threadId: String, environment: String, connection: RpcConnection, capabilities: JSON, resume: ThreadState? = nil) {
     self.threadId = threadId
+    self.environment = environment
     self.connection = connection
     self.capabilities = capabilities
     if let resume {
       state = resume
+      savedSequence = resume.lastSequence
       publish()
     }
   }
@@ -1091,6 +1134,7 @@ final class ThreadModel {
     if state.status == .deleted {
       deleted = true
       rows = []
+      ThreadCache.remove(environment: environment, threadId: threadId)
       return
     }
     guard let projection = state.projection else { return }
@@ -1099,6 +1143,11 @@ final class ThreadModel {
     let nextActive = (projection["runs"]?.array ?? []).last {
       ["preparing", "starting", "running", "waiting"].contains($0["status"]?.string ?? "")
     }?.id
+    // A settled thread goes to disk, as the web persists it once the run ends.
+    if nextActive == nil, state.lastSequence != savedSequence {
+      savedSequence = state.lastSequence
+      ThreadCache.save(state, environment: environment, threadId: threadId)
+    }
     let nextSubagents = SubagentSummary.from(projection)
     let next = TranscriptRow.grouped(
       visible.compactMap { row in
