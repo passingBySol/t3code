@@ -242,6 +242,7 @@ import T3Core
   var zoom: CGFloat = 1
   /// Where the hover card was laid out, for hit testing.
   var cardFrame = CGRect.null
+  var cardHeight: CGFloat = 0
 }
 
 /// Pixel sizes and colors from `TimelineMinimap`; everything is drawn, nothing
@@ -328,10 +329,11 @@ private struct PromptRailContent: View {
     .padding(px(12))
     .frame(width: px(320), alignment: .leading)
     .glassCard(cornerRadius: shape.cornerSize.width)
-    .alignmentGuide(.leading) { _ in -(rail.minX + px(32)) }
-    .alignmentGuide(.top) { $0.height * shift - anchor }
-    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
-      state.cardFrame = $0
+    // Placed like the ticks, by offset from the rail: alignment guides left it at the top.
+    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { state.cardHeight = $0 }
+    .offset(x: rail.minX + px(32), y: anchor - state.cardHeight * shift)
+    .onChange(of: CGRect(x: rail.minX + px(32), y: anchor - state.cardHeight * shift, width: px(320), height: state.cardHeight), initial: true) {
+      state.cardFrame = $1
     }
     .onDisappear { state.cardFrame = .null }
   }
