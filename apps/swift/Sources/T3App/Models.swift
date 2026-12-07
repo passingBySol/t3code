@@ -7,7 +7,7 @@ import T3Net
 /// One transcript row, flattened from a `visibleTurnItems` entry so SwiftUI
 /// diffs cheap value types instead of the whole JSON item.
 struct TranscriptRow: Identifiable, Equatable {
-  enum Kind: Equatable { case user, assistant, reasoning, tool, notice, error, subagent, plan, todo, divider }
+  enum Kind: Equatable { case user, assistant, reasoning, tool, notice, error, subagent, plan, todo, divider, page }
   var id: String
   let kind: Kind
   let title: String
@@ -44,6 +44,8 @@ struct TranscriptRow: Identifiable, Equatable {
   let handoff: (from: [JSON], to: JSON)?
   /// Subagent rows: the agent's state, live from `projection.subagents` once grouped.
   var agent: Agent?
+  /// Page rows: the page an agent published with `html_render`.
+  var page: HtmlPage?
   /// A subagent group's agents, this row first (`grouped(_:agents:activeRunId:)`).
   var members: [TranscriptRow] = []
   /// Changes whenever the source item does. SwiftUI diffs rows on every
@@ -106,7 +108,8 @@ struct TranscriptRow: Identifiable, Equatable {
       let exit = item["exitCode"]?.number.map { " → exit \(JSON.format($0))" } ?? ""
       (kind, title, body) = (.tool, "$ \(command)\(exit)", "")
     case "dynamic_tool":
-      (kind, title, body) = (.tool, item["title"]?.string ?? item["toolName"]?.string ?? "Tool", "")
+      page = HtmlPage(item: item)
+      (kind, title, body) = (page == nil ? .tool : .page, item["title"]?.string ?? item["toolName"]?.string ?? "Tool", "")
     case "file_change":
       (kind, title, body) = (.tool, TranscriptRow.fileChangeTitle(item), "")
     case "approval_request":

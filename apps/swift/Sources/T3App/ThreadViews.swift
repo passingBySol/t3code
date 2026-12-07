@@ -499,6 +499,9 @@ struct ThreadView: View {
       return [widget { CommandRowView(row: row, thread: model) }]
     case .subagent:
       return [widget { SubagentRowView(row: row, open: openThread) }]
+    case .page:
+      guard let page = row.page else { break }
+      return [widget { HtmlPageView(page: page) }]
     case .plan:
       guard let planId = row.planId else { break }
       return [widget {

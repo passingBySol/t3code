@@ -133,7 +133,7 @@ import WebKit
     guard var view = hitView(under: event) else { return nil }
     var found: NSScrollView?
     while true {
-      if view is WKWebView { return nil }
+      if view is WKWebView, !(view is PageWebView) { return nil }
       if found == nil, let scrollView = view as? NSScrollView, scrollsVertically(scrollView) { found = scrollView }
       guard let parent = view.superview else { break }
       view = parent
