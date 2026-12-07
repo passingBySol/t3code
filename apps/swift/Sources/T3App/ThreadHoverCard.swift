@@ -84,15 +84,12 @@ struct ThreadHoverCardView: View {
     }
     .font(Theme.Text.xs)
     .foregroundStyle(Theme.mutedForeground)
-    .padding(Zoom.px(12))
-    .background(.regularMaterial, in: shape)
-    .overlay(shape.strokeBorder(.separator))
+    .modifier(CardSurface())
   }
 
   /// The web's `max-w-80`: the card fits its content up to this width.
   static var maxWidth: CGFloat { Zoom.px(320) }
 
-  private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.radius, style: .continuous) }
 
   private func line(
     _ text: String, truncation: Text.TruncationMode = .tail, @ViewBuilder icon: () -> some View
@@ -100,6 +97,20 @@ struct ThreadHoverCardView: View {
     HStack(spacing: Zoom.px(8)) {
       icon().font(.scaled(10)).frame(width: Zoom.px(12), height: Zoom.px(12))
       Text(text).foregroundStyle(Theme.foreground.opacity(0.75)).lineLimit(1).truncationMode(truncation)
+    }
+  }
+}
+
+/// Liquid Glass where the system has it, as Control Center's panels; the
+/// regular material card before macOS 26.
+private struct CardSurface: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(macOS 26, *) {
+      content.padding(.horizontal, Zoom.px(16)).padding(.vertical, Zoom.px(14))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Zoom.px(20), style: .continuous))
+    } else {
+      let shape = RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+      content.padding(Zoom.px(12)).background(.regularMaterial, in: shape).overlay(shape.strokeBorder(.separator))
     }
   }
 }
@@ -213,7 +224,8 @@ struct ThreadHoverCardView: View {
       contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     panel.isOpaque = false
     panel.backgroundColor = .clear
-    panel.hasShadow = true
+    // Glass draws its own edge and shadow; a window shadow would double it.
+    if #available(macOS 26, *) { panel.hasShadow = false } else { panel.hasShadow = true }
     panel.ignoresMouseEvents = true
     panel.isReleasedWhenClosed = false
     panel.collectionBehavior = [.transient, .ignoresCycle]
