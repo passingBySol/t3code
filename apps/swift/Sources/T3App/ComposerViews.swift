@@ -245,6 +245,12 @@ struct ComposerView: View {
       .lineLimit(3...10)
       .focused($focused)
       .onSubmit { [latest] in latest.composer?.send() }
+      // Shift-Return breaks the line at the caret, as on the web; plain Return still sends.
+      .onKeyPress(.return, phases: .down) { press in
+        guard press.modifiers.contains(.shift) else { return .ignored }
+        NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
+        return .handled
+      }
       .onKeyPress(.tab) {
         if let suggestion = suggestions[safe: selected] {
           accept(suggestion)
