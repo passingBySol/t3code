@@ -1122,7 +1122,7 @@ private struct ComposerSurface: ViewModifier {
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: Zoom.px(24), style: .continuous)
     if #available(macOS 26, *) {
-      content.glassEffect(.regular, in: shape)
+      content.glassEffect(.regular, in: shape).contentShape(shape)
     } else {
       content
         .background { shape.fill(Theme.card).shadow(color: .black.opacity(dark ? 0 : 0.1), radius: 14, y: 8) }

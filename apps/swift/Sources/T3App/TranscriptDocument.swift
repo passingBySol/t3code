@@ -647,9 +647,26 @@ final class TranscriptTextView: NSTextView {
     tracking = area
   }
 
+  /// A panel floating over the text (the composer, the details panel) covers it:
+  /// AppKit still finds this view's I-beam under it, so the cursor turns back to an arrow.
+  private func covered(_ event: NSEvent) -> Bool {
+    guard let root = window?.contentView?.superview, let hit = root.hitTest(root.convert(event.locationInWindow, from: nil))
+    else { return false }
+    return !(hit === self || hit.isDescendant(of: self))
+  }
+
   override func mouseMoved(with event: NSEvent) {
+    if covered(event) {
+      NSCursor.arrow.set()
+      hover(nil)
+      return
+    }
     super.mouseMoved(with: event)
     hover(convert(event.locationInWindow, from: nil))
+  }
+
+  override func cursorUpdate(with event: NSEvent) {
+    if covered(event) { NSCursor.arrow.set() } else { super.cursorUpdate(with: event) }
   }
 
   override func mouseExited(with event: NSEvent) {
