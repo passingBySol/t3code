@@ -61,6 +61,11 @@ struct ComposerView: View {
   private var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   /// False while the server is unreachable: typing goes on, sending waits.
   var canSubmit = true
+  /// The reader scrolled back from the latest message.
+  var resting = false
+  /// ChatComposer's resting layout: an empty, unfocused composer shrinks to one
+  /// row while the reader is scrolled back, and grows again at the bottom or on a click.
+  private var collapsed: Bool { resting && !focused && draft.isEmpty && images.isEmpty && rejected == nil }
   private var canSend: Bool { canSubmit && (hasText || !images.isEmpty) }
 
   private var handoff: PendingHandoff? {
@@ -79,12 +84,19 @@ struct ComposerView: View {
   var body: some View {
     let _ = latest.composer = self
     VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: Zoom.px(12)) {
-        if !images.isEmpty || rejected != nil { attachmentStrip }
-        editor
+      HStack(spacing: Zoom.px(8)) {
+        VStack(alignment: .leading, spacing: Zoom.px(12)) {
+          if !images.isEmpty || rejected != nil { attachmentStrip }
+          editor
+        }
+        if collapsed {
+          attachButton
+          primaryAction
+        }
       }
-      .padding(.horizontal, Zoom.px(16))
-      .padding(.top, Zoom.px(16))
+      .padding(.leading, Zoom.px(16))
+      .padding(.trailing, Zoom.px(collapsed ? 10 : 16))
+      .padding(.top, Zoom.px(collapsed ? 8 : 16))
       .padding(.bottom, Zoom.px(8))
       .contentShape(Rectangle())
       .onTapGesture { focused = true }
@@ -95,41 +107,9 @@ struct ComposerView: View {
         images += note.userInfo?["images"] as? [ImageDraft] ?? []
         focused = true
       }
-      HStack(spacing: Zoom.px(8)) {
-        if let settings {
-          let controls = ComposerControls(
-            settings: settings, providers: providers, onModelSelection: onModelSelection,
-            onRuntimeMode: onRuntimeMode, onInteractionMode: onInteractionMode
-          )
-          .equatable()
-          // Fixed-size pills would set the window's minimum width; when they
-          // don't fit (narrow window, high zoom) they drop to icons, then clip.
-          // A width check, not ViewThatFits: that measured both rows on every
-          // frame of the sidebar slide and made it stutter.
-          controls
-            .environment(\.compactComposerPills, compactPills)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-              if !compactPills { fullPillsWidth = width }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: Bool.self) { $0.size.width < fullPillsWidth } action: { compactPills = $0 }
-            .clipped()
-            // Ahead of the equally flexible Spacer, which would otherwise take half the free width.
-            .layoutPriority(1)
-        }
-        Spacer(minLength: 0)
-        Button { pickImages() } label: {
-          Image(systemName: "paperclip").font(.scaled(14))
-        }
-        .buttonStyle(ComposerIconStyle())
-        .help("Attach files or images (or drop or paste them here)")
-        .accessibilityLabel("Attach files")
-        primaryAction
-      }
-      .padding(.leading, Zoom.px(8))
-      .padding(.trailing, Zoom.px(16))
-      .padding(.bottom, Zoom.px(16))
+      if !collapsed { footer }
     }
+    .animation(.snappy(duration: 0.18), value: collapsed)
     .background {
       RoundedRectangle(cornerRadius: Zoom.px(24), style: .continuous)
         .fill(Theme.card)
@@ -212,6 +192,47 @@ struct ComposerView: View {
     }
   }
 
+  private var footer: some View {
+    HStack(spacing: Zoom.px(8)) {
+      if let settings {
+        let controls = ComposerControls(
+          settings: settings, providers: providers, onModelSelection: onModelSelection,
+          onRuntimeMode: onRuntimeMode, onInteractionMode: onInteractionMode
+        )
+        .equatable()
+        // Fixed-size pills would set the window's minimum width; when they
+        // don't fit (narrow window, high zoom) they drop to icons, then clip.
+        // A width check, not ViewThatFits: that measured both rows on every
+        // frame of the sidebar slide and made it stutter.
+        controls
+          .environment(\.compactComposerPills, compactPills)
+          .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if !compactPills { fullPillsWidth = width }
+          }
+          .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+          .onGeometryChange(for: Bool.self) { $0.size.width < fullPillsWidth } action: { compactPills = $0 }
+          .clipped()
+          // Ahead of the equally flexible Spacer, which would otherwise take half the free width.
+          .layoutPriority(1)
+      }
+      Spacer(minLength: 0)
+      attachButton
+      primaryAction
+    }
+    .padding(.leading, Zoom.px(8))
+    .padding(.trailing, Zoom.px(16))
+    .padding(.bottom, Zoom.px(16))
+  }
+
+  private var attachButton: some View {
+    Button { pickImages() } label: {
+      Image(systemName: "paperclip").font(.scaled(14))
+    }
+    .buttonStyle(ComposerIconStyle())
+    .help("Attach files or images (or drop or paste them here)")
+    .accessibilityLabel("Attach files")
+  }
+
   private var editor: some View {
     ZStack(alignment: .topLeading) {
       // ComposerPromptEditor's inline completion: the rest of a past prompt
@@ -242,7 +263,7 @@ struct ComposerView: View {
       }
       .font(Theme.Text.base)
       .lineSpacing(Zoom.px(5))
-      .lineLimit(3...10)
+      .lineLimit(collapsed ? 1...1 : 3...10)
       .focused($focused)
       .onSubmit { [latest] in latest.composer?.send() }
       // Shift-Return breaks the line at the caret, as on the web; plain Return still sends.

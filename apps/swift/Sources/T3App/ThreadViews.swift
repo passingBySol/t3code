@@ -27,6 +27,8 @@ struct ThreadView: View {
   @State private var diffTarget: DiffTarget?
   /// Folded turns the reader opened. Closed folds never build their rows.
   @State private var expanded: Set<String> = []
+  /// At the latest message; reading back rests the composer, as on the web.
+  @State private var following = true
   @State private var canvasSize = CGSize.zero
   /// The details card as a popover, when the canvas is too narrow for it inline.
   @State private var showingDetailsPopover = false
@@ -151,7 +153,7 @@ struct ThreadView: View {
             ? TranscriptDocument.Find(
               query: findQuery.trimmingCharacters(in: .whitespacesAndNewlines), rows: found.rows, active: found.entryId)
             : TranscriptDocument.Find(),
-          connection: connection, prompts: prompts, jump: jump(to:)
+          connection: connection, prompts: prompts, jump: jump(to:), onFollowing: { following = $0 }
         ) {
           Task {
             // Everything loaded is already on screen: page in older history.
@@ -205,7 +207,7 @@ struct ThreadView: View {
             onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
             onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
             onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } },
-            canSubmit: context.connectionIssue == nil)
+            canSubmit: context.connectionIssue == nil, resting: !following)
           .padding(onLane(16))
         }
       }

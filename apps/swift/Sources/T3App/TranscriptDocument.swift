@@ -60,6 +60,8 @@ struct TranscriptDocument: NSViewRepresentable {
   /// One per prompt in the loaded history, oldest first, for the prompt rail.
   var prompts: [PromptRailView.Item] = []
   var jump: (String) -> Void = { _ in }
+  /// Whether the reader is at the latest message; the composer rests while they read back.
+  var onFollowing: (Bool) -> Void = { _ in }
   /// The reader neared the top while a loader segment is present.
   let reachedTop: () -> Void
 
@@ -100,7 +102,14 @@ struct TranscriptDocument: NSViewRepresentable {
     private var find = Find()
     /// Pinned to the bottom: growth scrolls along. Only the reader's own
     /// scrolling changes it.
-    private var following = true
+    private var following = true {
+      didSet {
+        guard following != oldValue else { return }
+        let following = following
+        DispatchQueue.main.async { [weak self] in self?.onFollowing(following) }
+      }
+    }
+    private var onFollowing: (Bool) -> Void = { _ in }
     /// Set while this coordinator moves content, so the bounds observer does
     /// not mistake it for the reader scrolling.
     private var adjusting = false
@@ -162,6 +171,7 @@ struct TranscriptDocument: NSViewRepresentable {
 
     func update(_ next: TranscriptDocument) {
       reachedTop = next.reachedTop
+      onFollowing = next.onFollowing
       connection = next.connection
       rail.select = next.jump
       if next.layout != layout {
