@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import OSLog
 import SwiftUI
 
 /// What opened the palette (CommandPalette.logic.ts `CommandPaletteOpenIntent`).
@@ -63,7 +64,13 @@ enum PaletteIntent {
   /// The web's `dialog-backdrop` blurs 4px; this one is half that.
   static let blurRadius: CGFloat = 2
 
+  /// `log show --predicate 'subsystem == "codes.t3.swift"'` reads these timings from a user's machine.
+  private static let log = Logger(subsystem: "codes.t3.swift", category: "palette")
+
   func present(_ intent: PaletteIntent, state: AppState) {
+    let start = CACurrentMediaTime()
+    // How long the key press waited for the main thread before reaching here.
+    let queued = NSApp.currentEvent.map { ProcessInfo.processInfo.systemUptime - $0.timestamp } ?? 0
     let catalog = PaletteCatalog(state: state)
     let page: PalettePage? =
       switch intent {
@@ -115,8 +122,16 @@ enum PaletteIntent {
     PointerMoves.shared.reset()
     self.overlay = overlay
     self.hosting = hosting
+    let built = CACurrentMediaTime()
     refreshBackdrop(in: frame)
+    let captured = CACurrentMediaTime()
     frame.addSubview(overlay, positioned: .above, relativeTo: nil)
+    DispatchQueue.main.async {
+      let ms = { (seconds: Double) in Int(seconds * 1000) }
+      let now = CACurrentMediaTime()
+      Self.log.notice(
+        "open: queued \(ms(queued)) ms, build \(ms(built - start)) ms, backdrop \(ms(captured - built)) ms, first layout \(ms(now - captured)) ms")
+    }
   }
 
   func toggle(state: AppState) {
