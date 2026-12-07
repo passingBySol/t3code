@@ -127,7 +127,8 @@ struct SettingsSidebar: View {
       // A native sidebar list: accent selection, arrow-key navigation and focus ring.
       List(selection: Binding(get: { page }, set: { if let item = $0 { open(item) } })) {
         ForEach(pages) { item in
-          Label(item.title, systemImage: item.icon).tag(item)
+          // A sidebar list tints its icons with the system accent; these follow the theme.
+          Label { Text(item.title) } icon: { Image(systemName: item.icon).foregroundStyle(.tint) }.tag(item)
         }
       }
       .listStyle(.sidebar)
@@ -458,7 +459,8 @@ struct SettingsSwitch: View {
 
 extension View {
   /// A compact menu picker for a settings row's control slot.
-  func settingsPicker() -> some View { labelsHidden().pickerStyle(.menu).fixedSize() }
+  /// A menu picker reads as a plain value, as the web's select: the accent would color its text.
+  func settingsPicker() -> some View { labelsHidden().pickerStyle(.menu).fixedSize().tint(Theme.foreground) }
 }
 
 /// DraftInput: edits stay local until Return or the field loses focus, then
