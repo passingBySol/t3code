@@ -92,9 +92,7 @@ struct ThreadDetailsPanel: View {
       }
     }
     .frame(width: Self.width)
-    .background(Theme.card, in: RoundedRectangle(cornerRadius: Zoom.px(24)))
-    .overlay { RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1) }
-    .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+    .glassCard(cornerRadius: Zoom.px(24))
     // One model for the row, the totals and the popover, following git status while the panel is shown.
     // The folder is known only once the thread loads, and a reconnect brings a new connection.
     .task(id: GitKey(cwd: context.cwd, connection: ObjectIdentifier(thread.connection))) {

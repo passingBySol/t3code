@@ -135,3 +135,23 @@ extension NSColor {
       blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
   }
 }
+
+/// Liquid Glass for surfaces floating over the window on macOS 26, as the
+/// composer and the thread card; a card with an outline and soft shadow before.
+struct GlassCard: ViewModifier {
+  let cornerRadius: CGFloat
+
+  func body(content: Content) -> some View {
+    let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    if #available(macOS 26, *) {
+      content.glassEffect(.regular, in: shape)
+    } else {
+      content.background(Theme.card, in: shape).overlay(shape.strokeBorder(Theme.border))
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+    }
+  }
+}
+
+extension View {
+  func glassCard(cornerRadius: CGFloat) -> some View { modifier(GlassCard(cornerRadius: cornerRadius)) }
+}

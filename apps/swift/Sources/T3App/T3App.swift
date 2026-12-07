@@ -308,7 +308,7 @@ struct RootView: View {
         if let error = model.actionError {
           Button { model.actionError = nil } label: {
             Text(error).font(.caption).foregroundStyle(.red).padding(8)
-              .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+              .glassCard(cornerRadius: 8)
           }
           .buttonStyle(.plain)
           .accessibilityHint("Dismisses the error")

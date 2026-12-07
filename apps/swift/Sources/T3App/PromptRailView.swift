@@ -327,11 +327,7 @@ private struct PromptRailContent: View {
     .lineSpacing(px(20) - 14 * state.zoom * 1.2)
     .padding(px(12))
     .frame(width: px(320), alignment: .leading)
-    .background(Theme.card.opacity(0.84), in: shape)
-    .background(.ultraThinMaterial, in: shape)
-    .overlay(shape.strokeBorder(Theme.foreground.opacity(0.1)))
-    .compositingGroup()
-    .shadow(color: .black.opacity(0.25), radius: px(14), y: px(12))
+    .glassCard(cornerRadius: shape.cornerSize.width)
     .alignmentGuide(.leading) { _ in -(rail.minX + px(32)) }
     .alignmentGuide(.top) { $0.height * shift - anchor }
     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {

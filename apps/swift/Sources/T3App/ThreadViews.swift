@@ -847,9 +847,7 @@ struct DraftView: View {
     }
     .padding(Zoom.px(8))
     .frame(width: ThreadDetailsPanel.width)
-    .background(Theme.card, in: RoundedRectangle(cornerRadius: Zoom.px(24)))
-    .overlay { RoundedRectangle(cornerRadius: Zoom.px(24)).strokeBorder(Theme.border, lineWidth: 1) }
-    .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+    .glassCard(cornerRadius: Zoom.px(24))
   }
 }
 

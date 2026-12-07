@@ -78,7 +78,7 @@ struct CommandPaletteView: View {
       Divider()
       footer
     }
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Zoom.px(14)))
+    .glassCard(cornerRadius: Zoom.px(14))
     .overlay { RoundedRectangle(cornerRadius: Zoom.px(14)).strokeBorder(Color.primary.opacity(0.1)) }
     .clipShape(RoundedRectangle(cornerRadius: Zoom.px(14)))
     .accessibilityElement(children: .contain)

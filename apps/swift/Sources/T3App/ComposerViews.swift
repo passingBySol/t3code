@@ -323,11 +323,7 @@ struct ComposerView: View {
       }
     }
     .padding(Zoom.px(4))
-    .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius + 2, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: Theme.radius + 2, style: .continuous).strokeBorder(Theme.border)
-    }
-    .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+    .glassCard(cornerRadius: Theme.radius + 2)
   }
 
   /// composerDispatch.ts `resolveComposerDispatchMode`: idle sends start a
