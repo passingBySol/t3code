@@ -545,6 +545,16 @@ private struct ComposerControls: View, @MainActor Equatable {
   let onModelSelection: (JSON) -> Void
   let onRuntimeMode: (String) -> Void
   let onInteractionMode: (String) -> Void
+  /// Pills the user hid from the row (right-click to toggle); their settings still apply.
+  @AppStorage("composer.hiddenControls") private var hiddenRaw = ""
+
+  private var hidden: Set<String> { Set(hiddenRaw.split(separator: ",").map(String.init)) }
+
+  private func toggle(_ control: String) {
+    var next = hidden
+    if next.contains(control) { next.remove(control) } else { next.insert(control) }
+    hiddenRaw = next.sorted().joined(separator: ",")
+  }
 
   /// runtimeModeConfig.ts
   static let accessModes: [(id: String, label: String, icon: String, detail: String)] = [
@@ -581,13 +591,14 @@ private struct ComposerControls: View, @MainActor Equatable {
           }
           .disabled(!provider.ready)
         }
+        visibilitySection
       } label: {
         PillLabel(title: settings.label(in: providers)) { ProviderMarkView(driver: provider?.driver ?? "") }
       }
       .composerPill()
       .shortcutAnchor("composer.model")
       .help("Model")
-      if !descriptors.isEmpty {
+      if !descriptors.isEmpty, !hidden.contains("options") {
         separator
         Menu {
           ForEach(descriptors) { descriptor in
@@ -608,6 +619,7 @@ private struct ComposerControls: View, @MainActor Equatable {
                   set: { onModelSelection(settings.setting(option: descriptor.id, to: .bool($0))) }))
             }
           }
+          visibilitySection
         } label: {
           PillLabel(title: traitsLabel(descriptors)) { Image(systemName: "brain") }
         }
@@ -615,32 +627,51 @@ private struct ComposerControls: View, @MainActor Equatable {
         .shortcutAnchor("composer.effort")
         .help("Model options")
       }
-      separator
-      Menu {
-        Picker("Access", selection: Binding(get: { settings.runtimeMode }, set: { onRuntimeMode($0) })) {
-          ForEach(Self.accessModes, id: \.id) { mode in
-            Label(mode.label, systemImage: mode.icon).tag(mode.id)
+      if !hidden.contains("access") {
+        separator
+        Menu {
+          Picker("Access", selection: Binding(get: { settings.runtimeMode }, set: { onRuntimeMode($0) })) {
+            ForEach(Self.accessModes, id: \.id) { mode in
+              Label(mode.label, systemImage: mode.icon).tag(mode.id)
+            }
+          }
+          .pickerStyle(.inline)
+          .labelsHidden()
+          visibilitySection
+        } label: {
+          PillLabel(title: access.label) { Image(systemName: access.icon) }
+        }
+        .composerPill()
+        .shortcutAnchor("composer.mode")
+        .help(access.detail)
+      }
+      if !hidden.contains("mode") {
+        separator
+        Button { onInteractionMode(plan ? "default" : "plan") } label: {
+          HStack(spacing: Zoom.px(6)) {
+            Image(systemName: plan ? "pencil.and.ruler" : "hammer").font(.scaled(13))
+            Text(plan ? "Plan" : "Build")
           }
         }
-        .pickerStyle(.inline)
-        .labelsHidden()
-      } label: {
-        PillLabel(title: access.label) { Image(systemName: access.icon) }
+        .buttonStyle(ComposerPillStyle(active: plan))
+        .help(plan ? "Plan mode — click to return to normal build mode" : "Default mode — click to enter plan mode")
       }
-      .composerPill()
-      .shortcutAnchor("composer.mode")
-      .help(access.detail)
-      separator
-      Button { onInteractionMode(plan ? "default" : "plan") } label: {
-        HStack(spacing: Zoom.px(6)) {
-          Image(systemName: plan ? "pencil.and.ruler" : "hammer").font(.scaled(13))
-          Text(plan ? "Plan" : "Build")
-        }
-      }
-      .buttonStyle(ComposerPillStyle(active: plan))
-      .help(plan ? "Plan mode — click to return to normal build mode" : "Default mode — click to enter plan mode")
     }
     .fixedSize()
+    .contextMenu { visibilityToggles }
+  }
+
+  /// A pill's menu opens on right-click too, so each one ends with the toggles
+  /// the row's context menu offers.
+  @ViewBuilder private var visibilitySection: some View {
+    Divider()
+    Menu("Show in Composer") { visibilityToggles }
+  }
+
+  @ViewBuilder private var visibilityToggles: some View {
+    Toggle("Model Options", isOn: Binding(get: { !hidden.contains("options") }, set: { _ in toggle("options") }))
+    Toggle("Access", isOn: Binding(get: { !hidden.contains("access") }, set: { _ in toggle("access") }))
+    Toggle("Build / Plan", isOn: Binding(get: { !hidden.contains("mode") }, set: { _ in toggle("mode") }))
   }
 
   private var separator: some View {
