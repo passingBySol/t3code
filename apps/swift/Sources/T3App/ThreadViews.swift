@@ -29,6 +29,7 @@ struct ThreadView: View {
   @State private var expanded: Set<String> = []
   /// At the latest message; reading back rests the composer, as on the web.
   @State private var following = true
+  @State private var composerHeight: CGFloat = 0
   @State private var canvasSize = CGSize.zero
   /// The details card as a popover, when the canvas is too narrow for it inline.
   @State private var showingDetailsPopover = false
@@ -140,6 +141,44 @@ struct ThreadView: View {
     )
   }
 
+  /// The composer floats over the transcript, as on the web, so resting it
+  /// never resizes the transcript and moves the reader's place.
+  private var composerArea: some View {
+    VStack(spacing: 0) {
+      VStack(spacing: Zoom.px(8)) {
+        if let issue = context.connectionIssue {
+          ReconnectingBanner(label: context.environmentLabel, detail: issue)
+        } else if let error = model.error {
+          Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).lineLimit(3)
+        }
+        ForEach(model.pendingRequests) { request in
+          PendingRequestView(request: request, thread: model)
+        }
+        if !model.queue.queued.isEmpty {
+          QueueView(thread: model)
+        }
+      }
+      .padding(onLane(16))
+      if model.extras.isProviderSubagent {
+        subagentFooter.padding(onLane(16))
+      } else {
+        ComposerView(
+          settings: model.settings, providers: providers, running: model.running, handoffFrom: model.handoffFrom,
+          assist: assist,
+          threadPrompts: model.rows.suffix(40).reversed().filter { $0.kind == .user }.map {
+            $0.body.trimmingCharacters(in: .whitespacesAndNewlines)
+          },
+          onSend: { text, images, delivery in await model.send(text, images: images, delivery: delivery) },
+          onStop: { Task { await model.interrupt() } },
+          onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
+          onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
+          onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } },
+          canSubmit: context.connectionIssue == nil, resting: !following)
+        .padding(onLane(16))
+      }
+    }
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       if finding { findBar }
@@ -147,7 +186,8 @@ struct ThreadView: View {
         TranscriptDocument(
           segments: segments,
           layout: TranscriptDocument.Layout(
-            canvas: canvas, spacing: Zoom.px(16), verticalPadding: Zoom.px(20), zoom: Zoom.shared.factor),
+            canvas: canvas, spacing: Zoom.px(16), verticalPadding: Zoom.px(20), zoom: Zoom.shared.factor,
+            bottomInset: composerHeight),
           reveal: reveal,
           find: finding
             ? TranscriptDocument.Find(
@@ -175,40 +215,14 @@ struct ThreadView: View {
             detailsPanel.padding(Zoom.px(12))
           }
         }
-        VStack(spacing: Zoom.px(8)) {
-          if let issue = context.connectionIssue {
-            ReconnectingBanner(label: context.environmentLabel, detail: issue)
-          } else if let error = model.error {
-            Text(error).font(Theme.Text.xs).foregroundStyle(Theme.error).lineLimit(3)
-          }
-          ForEach(model.pendingRequests) { request in
-            PendingRequestView(request: request, thread: model)
-          }
-          if !model.queue.queued.isEmpty {
-            QueueView(thread: model)
-          }
+        .overlay(alignment: .bottom) {
+          composerArea
+            // Measured while full: the resting row must not shrink the room the transcript keeps.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if following { composerHeight = $0 } }
         }
-        .padding(onLane(16))
         // `T3_TERMINAL_INPUT` opens the terminal and types into it, for scripted checks.
         Color.clear.frame(height: 0).task(id: model.rows.count) {
           if shell == nil, Debug.environment["T3_TERMINAL_INPUT"] != nil { shell = terminal() }
-        }
-        if model.extras.isProviderSubagent {
-          subagentFooter.padding(onLane(16))
-        } else {
-          ComposerView(
-            settings: model.settings, providers: providers, running: model.running, handoffFrom: model.handoffFrom,
-            assist: assist,
-            threadPrompts: model.rows.suffix(40).reversed().filter { $0.kind == .user }.map {
-              $0.body.trimmingCharacters(in: .whitespacesAndNewlines)
-            },
-            onSend: { text, images, delivery in await model.send(text, images: images, delivery: delivery) },
-            onStop: { Task { await model.interrupt() } },
-            onModelSelection: { selection in Task { await model.setModelSelection(selection) } },
-            onRuntimeMode: { mode in Task { await model.setRuntimeMode(mode) } },
-            onInteractionMode: { mode in Task { await model.setInteractionMode(mode) } },
-            canSubmit: context.connectionIssue == nil, resting: !following)
-          .padding(onLane(16))
         }
       }
       .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }

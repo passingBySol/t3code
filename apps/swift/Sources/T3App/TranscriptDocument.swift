@@ -33,6 +33,8 @@ struct TranscriptDocument: NSViewRepresentable {
     var spacing: CGFloat
     var verticalPadding: CGFloat
     var zoom: CGFloat
+    /// Room for the composer floating over the transcript's bottom edge.
+    var bottomInset: CGFloat = 0
   }
 
   /// Scrolls `id` to the center once per new `serial`, or, with `top`, puts
@@ -179,7 +181,8 @@ struct TranscriptDocument: NSViewRepresentable {
         adjusting = true
         defer { adjusting = false }
         scrollView.contentInsets = NSEdgeInsets(
-          top: next.layout.verticalPadding, left: 0, bottom: max(0, next.layout.verticalPadding - next.layout.spacing),
+          top: next.layout.verticalPadding, left: 0,
+          bottom: max(0, next.layout.verticalPadding - next.layout.spacing) + next.layout.bottomInset,
           right: 0)
       }
       segmentsById = Dictionary(next.segments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
