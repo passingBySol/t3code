@@ -43,6 +43,9 @@ struct T3App: App {
     WindowGroup("T3 Code") {
       RootView(state: state)
         .frame(minWidth: 820, minHeight: 520)
+        // The theme's primary color is the app's accent, so selection, links and
+        // controls match the send button and the palette in Appearance, not the system's.
+        .tint(Theme.primary)
     }
     .defaultSize(width: 1100, height: 780)
     .windowStyle(.hiddenTitleBar)

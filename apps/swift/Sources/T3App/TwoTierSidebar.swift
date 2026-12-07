@@ -489,13 +489,13 @@ struct MailThreadRow: View, Equatable {
   @ViewBuilder private func dot(selected: Bool) -> some View {
     let size = Zoom.px(7)
     if thread.running {
-      Circle().fill(selected ? .white : Color.accentColor).frame(width: size, height: size)
-        .background(Circle().fill((selected ? Color.white : .accentColor).opacity(0.3)).frame(width: size + 5, height: size + 5))
+      Circle().fill(selected ? .white : Theme.primary).frame(width: size, height: size)
+        .background(Circle().fill((selected ? Color.white : Theme.primary).opacity(0.3)).frame(width: size + 5, height: size + 5))
         .accessibilityLabel("Working")
     } else if thread.needsAttention {
       Circle().fill(selected ? .white : Color.orange).frame(width: size, height: size).accessibilityLabel("Needs attention")
     } else if thread.unread {
-      Circle().fill(selected ? .white : Color.accentColor).frame(width: size, height: size).accessibilityLabel("Unread")
+      Circle().fill(selected ? .white : Theme.primary).frame(width: size, height: size).accessibilityLabel("Unread")
     }
   }
 }

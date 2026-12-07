@@ -29,7 +29,7 @@ struct PaletteRow: View {
       .padding(.vertical, Zoom.px(6))
       .frame(minHeight: Zoom.px(32))
       .background {
-        if highlighted { RoundedRectangle(cornerRadius: Zoom.px(7)).fill(Color.accentColor) }
+        if highlighted { RoundedRectangle(cornerRadius: Zoom.px(7)).fill(Theme.primary) }
       }
       .opacity(item.disabled ? 0.64 : 1)
       .contentShape(Rectangle())

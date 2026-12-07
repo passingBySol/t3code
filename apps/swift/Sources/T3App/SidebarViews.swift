@@ -251,7 +251,7 @@ struct SidebarView: View {
     // Over the native highlight, which turns grey once focus leaves the list.
     .listRowBackground(
       thread.id == state.selectionTag
-        ? RoundedRectangle(cornerRadius: Zoom.px(8)).fill(Color.accentColor).padding(.horizontal, Zoom.px(6)) : nil)
+        ? RoundedRectangle(cornerRadius: Zoom.px(8)).fill(Theme.primary).padding(.horizontal, Zoom.px(6)) : nil)
     .onContinuousHover { phase in
       switch phase {
       case .active(let location):
