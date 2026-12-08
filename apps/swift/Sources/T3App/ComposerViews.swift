@@ -468,18 +468,18 @@ struct ComposerView: View {
       urls.forEach(add)
       return true
     }
-    guard board.string(forType: .string) == nil else { return false }
-    if let png = board.data(forType: .png) {
-      images.append(ImageDraft(name: "Pasted image.png", mimeType: "image/png", data: png))
-      return true
-    }
-    if let tiff = board.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff),
-      let png = rep.representation(using: .png, properties: [:])
-    {
-      images.append(ImageDraft(name: "Pasted image.png", mimeType: "image/png", data: png))
-      return true
-    }
-    return false
+    // As on the web, an image wins over the text beside it (a browser's or
+    // Slack's "Copy Image" adds its URL). A document app's copy carries rich
+    // text too, and its picture of the selection is not what the user meant.
+    let document = board.types?.contains { $0 == .rtf || $0 == .rtfd } == true && board.string(forType: .string) != nil
+    guard !document else { return false }
+    let png =
+      board.data(forType: .png)
+      ?? [.tiff, NSPasteboard.PasteboardType("public.jpeg")].lazy.compactMap { board.data(forType: $0) }.first
+      .flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:])
+    guard let png else { return false }
+    images.append(ImageDraft(name: "Pasted image.png", mimeType: "image/png", data: png))
+    return true
   }
 
   private func takeInbox() {
